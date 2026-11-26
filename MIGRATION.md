@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–2 done (branch `port-blog-ui`). Remaining features are built from scratch
+Steps 1–3 done (branch `port-blog-ui`). Remaining features are built from scratch
 against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
@@ -104,12 +104,20 @@ app/
   pages/index.vue         301 → /articles
   pages/articles/index.vue  SSR list, URL pagination, crawlable page links
   pages/articles/[id].vue   SSR detail, Markdown, SEO, 404/502 status
-  components/  AppHeader, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
-               ArticleListItem, MarkdownContent
-  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus
-  plugins/     api.ts ($api), auth.client.ts (sets guest after hydration; step 3 replaces)
-  stores/auth.ts  status 'unknown'|'guest'|'authenticated', user, isLoggedIn, isAuthor(id)
-  types/       API shapes      utils/ markdown, api-errors (toApiError, fullMessages), format, profile
+  pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
+  pages/me.vue            own account, read-only for now (middleware 'auth'); step 5 adds editing
+  components/  AppHeader (guest buttons / avatar menu: My profile, Log out), LinkButton,
+               UserAvatar, UserChip, StatusTag, LocalTime, ArticleListItem, MarkdownContent
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus,
+               useServerErrors (+ ruleFrom) for Ant Design forms
+  middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
+  plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
+  stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
+                  setSession, setUser, clear, isAuthor(id)
+  types/       API shapes
+  utils/       markdown, api-errors (toApiError, fullMessages, formErrors), format, profile,
+               redirect (safeRedirect, loginLocation), auth-rules (validators = User model),
+               auth-guard (guard decisions), session-lock (navigator.locks)
 server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
@@ -119,6 +127,22 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
   - Refuses paths that normalize outside the two prefixes (`/api/../x`, `%2e%2e`).
   - Answers 502 in Rails' error format when Rails is down.
   - During SSR, `$api` calls the proxy in-process without user cookies.
+- **Auth:**
+  - The access token is a closure variable inside the auth store, not store state, so it never
+    lands in the SSR payload. Read it with `auth.getAccessToken()` (only `$api` needs it).
+  - `refresh()` is single-flight (one shared promise). Refresh, login, signup and logout all run
+    under the Web Lock `devblog-auth-session`, so tabs never send the same refresh cookie twice.
+    Login/signup/logout first wait for a refresh in flight, so its late result can't overwrite them.
+  - Any refresh failure (401, or Rails unreachable) makes the user a guest.
+  - Guards: `definePageMeta({ middleware: 'auth' | 'guest' })`. While `auth.status === 'unknown'`
+    the middleware lets the page through (it can't decide during SSR/hydration); the page shows a
+    placeholder, and `plugins/auth.client.ts` applies the same check (`routeGuardRedirect`) once
+    the startup refresh is done. Pages behind `auth` must render a skeleton until `auth.isLoggedIn`.
+  - `?redirect=` only accepts same-site paths and never /login or /signup (`safeRedirect`, tested).
+  - Forms: `ruleFrom('Email', validateEmail)` for client rules (trigger `blur`, Rails wording);
+    `useServerErrors(form, fields)` + `v-bind="serverErrors.itemProps('email')"` on `a-form-item`
+    for 422s; `serverErrors.form` (base, 401, 403, network) in an `a-alert` above the form.
+  - Logout goes to `/`, which redirects to `/articles`.
 - **Data fetching:** `await useApiFetch<T>('/articles', { query: { page } })`.
   - Watch `auth.user?.id`, not the token, to refetch on login or logout.
   - `useSsrStatus(code)` for real 404/502 statuses.
@@ -145,13 +169,19 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 ## Status
 - [x] 1. Setup: modules, proxy, runtime config, layout and header
 - [x] 2. Article list and detail: SSR, pagination, Markdown, SEO, XSS tests
-- [ ] 3. Auth: login, signup, logout, refresh flow (single-flight + cross-tab lock), `$api`
-      401→refresh→retry, header user menu (My profile, Public profile, Change password,
-      Logout), middleware `auth` / `guest`, safe `?redirect=` (relative paths only)
+- [x] 3. Auth: login, signup, logout, refresh flow (single-flight + cross-tab lock), `$api`
+      401→refresh→retry, header user menu (My profile, Logout), middleware `auth` / `guest`,
+      safe `?redirect=`, minimal protected `/me`. Checked: typecheck, Vitest, SSR of /login,
+      /signup, /me and the login/refresh/logout calls through the proxy (curl). **Not yet checked
+      in a browser** (hydration warnings, the cross-tab lock, 401 → refresh → retry after the
+      15-minute token expiry).
 - [ ] 4. Article create/edit/delete with the Markdown editor (decision 7) and cover image upload
       (local preview, client-side type/size check, remove/undo; send with the form)
 - [ ] 5. Comments (plain text, display name, public/private, author can delete), public profile
-      page (SSR + SEO), my profile (username, email, avatar), password change, log out everywhere
+      page (SSR + SEO), my profile (username, email, avatar: extend `pages/me.vue`, then
+      `auth.setUser()`), password change (adopt the returned session with `auth.setSession()`),
+      log out everywhere (then `auth.clear()`). Add "Public profile" and "Change password" to the
+      header menu.
 - [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
       `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
 
@@ -177,6 +207,10 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
   It could be stubbed in the client build.
 - **Not verified:** highlighted code rendered inside workerd (no Markdown article exists yet).
   Check it after step 4.
+- **Auth limits (step 3):** no proactive refresh before the token expires; the first request after
+  15 minutes gets a 401 and is retried after a refresh. Logging out in one tab doesn't update other
+  tabs until their next request (401 → refresh fails → /login). A failed refresh in `$api`
+  sends the user to /login even on pages that don't need login (decision 2).
 - **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
   outside the project, against `npm run dev` (Vue logs mismatches there).
 

@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { message } from 'ant-design-vue'
+
 // The site header: brand, main menu and the account area.
 //
-// The account area (and "New article") depends on login, which is unknown
-// during SSR and hydration. Until auth.isKnown it renders a fixed-size empty
-// placeholder, identical on server and client, so hydration never mismatches
-// and the header does not jump when the buttons appear.
+// The account area depends on login, which is unknown during SSR and
+// hydration. Until auth.isKnown it renders a fixed-size empty placeholder,
+// identical on server and client, so hydration never mismatches and the
+// header does not jump when the buttons appear. Guests get "Log in" /
+// "Sign up"; users get their avatar and name with a menu.
 const auth = useAuthStore()
 const route = useRoute()
 
@@ -19,6 +22,25 @@ const selectedKeys = computed(() => {
 const loginQuery = computed(() =>
   route.path === '/login' || route.path === '/signup' ? route.query : { redirect: route.fullPath },
 )
+
+const loggingOut = ref(false)
+
+async function logout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    const ok = await auth.logout()
+    if (ok) message.success('You are logged out.')
+    else message.warning('Logged out on this device, but the server could not be reached.')
+    await navigateTo('/')
+  } finally {
+    loggingOut.value = false
+  }
+}
+
+function onMenuClick({ key }: { key: string | number }) {
+  if (key === 'logout') logout()
+}
 </script>
 
 <template>
@@ -36,8 +58,25 @@ const loginQuery = computed(() =>
         <LinkButton :to="{ path: '/login', query: loginQuery }" ghost>Log in</LinkButton>
         <LinkButton :to="{ path: '/signup', query: loginQuery }" type="primary">Sign up</LinkButton>
       </template>
+
+      <a-dropdown v-else-if="auth.isLoggedIn && auth.user" :trigger="['click']" placement="bottomRight">
+        <button type="button" class="app-user-button" :aria-label="`Account menu for ${auth.user.username}`">
+          <UserAvatar :src="auth.user.avatar?.tiny" :name="auth.user.username" :size="32" />
+          <span class="app-user-name">{{ auth.user.username }}</span>
+        </button>
+        <template #overlay>
+          <a-menu @click="onMenuClick">
+            <a-menu-item key="me">
+              <NuxtLink to="/me">My profile</NuxtLink>
+            </a-menu-item>
+            <a-menu-divider />
+            <a-menu-item key="logout" :disabled="loggingOut">Log out</a-menu-item>
+          </a-menu>
+        </template>
+      </a-dropdown>
+
       <!-- auth.status === 'unknown' (SSR, hydration): reserve the space. -->
-      <div v-else-if="!auth.isKnown" class="app-user-pending" aria-hidden="true" />
+      <div v-else class="app-user-pending" aria-hidden="true" />
     </div>
   </a-layout-header>
 </template>
@@ -67,5 +106,28 @@ const loginQuery = computed(() =>
 .app-user-pending {
   width: 170px; /* about the width of "Log in" + "Sign up" */
   height: 32px;
+}
+.app-user-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.app-user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .app-user-name {
+    display: none; /* the avatar alone on phones */
+  }
 }
 </style>

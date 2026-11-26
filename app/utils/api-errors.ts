@@ -48,6 +48,25 @@ function isValidationErrors(value: unknown): value is ValidationErrors {
   )
 }
 
+// Splits Rails errors for a form: messages for the form's own fields go next
+// to those fields ({ email: "Email has already been taken" }); everything else
+// ("base", unknown keys) is shown above the form.
+export interface FormErrors {
+  fields: { [field: string]: string }
+  form: string[]
+}
+
+export function formErrors(errors: ValidationErrors, fieldNames: readonly string[]): FormErrors {
+  const result: FormErrors = { fields: {}, form: [] }
+  for (const field of Object.keys(errors)) {
+    const messages = fullMessages({ [field]: errors[field] ?? [] })
+    if (messages.length === 0) continue
+    if (field !== 'base' && fieldNames.includes(field)) result.fields[field] = messages.join('. ')
+    else result.form.push(...messages)
+  }
+  return result
+}
+
 export function toApiError(error: unknown): ApiError {
   const e = (error && typeof error === 'object' ? error : {}) as {
     statusCode?: number
