@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–3 done (branch `port-blog-ui`). Remaining features are built from scratch
+Steps 1–4 done (branch `port-blog-ui`). Remaining features are built from scratch
 against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
@@ -71,7 +71,7 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
    (Pinia), never in localStorage or a readable cookie. Login-dependent UI renders identically
    on server and client until auth is known (`auth.status === 'unknown'` placeholder, or
    `<ClientOnly>`). If an article 404s during SSR and the user turns out to be logged in,
-   refetch it on the client (already wired in `pages/articles/[id].vue`).
+   refetch it on the client (already wired in `pages/articles/[id]/index.vue`).
 2. **One API wrapper** (`plugins/api.ts` → `$api`, `useApiFetch`). It adds the Bearer token.
    On a 401 it refreshes once (one in-flight refresh shared by concurrent requests), then
    retries. If the refresh fails: clear auth and redirect to `/login`.
@@ -103,11 +103,15 @@ app/
   layouts/default.vue     a-layout, AppHeader, content max-width 960px, padding 24px 16px
   pages/index.vue         301 → /articles
   pages/articles/index.vue  SSR list, URL pagination, crawlable page links
-  pages/articles/[id].vue   SSR detail, Markdown, SEO, 404/502 status
+  pages/articles/[id]/index.vue  SSR detail, Markdown, SEO, 404/502 status; Edit + Delete
+                            (Popconfirm) for the author only
+  pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
+                            client once logged in, 404 / 403 (not the author) panels
   pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
   pages/me.vue            own account, read-only for now (middleware 'auth'); step 5 adds editing
-  components/  AppHeader (guest buttons / avatar menu: My profile, Log out), LinkButton,
-               UserAvatar, UserChip, StatusTag, LocalTime, ArticleListItem, MarkdownContent
+  components/  AppHeader (guest buttons / avatar menu: New article, My profile, Log out),
+               LinkButton, UserAvatar, UserChip, StatusTag, LocalTime, ArticleListItem,
+               MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
@@ -117,7 +121,9 @@ app/
   types/       API shapes
   utils/       markdown, api-errors (toApiError, fullMessages, formErrors), format, profile,
                redirect (safeRedirect, loginLocation), auth-rules (validators = User model),
-               auth-guard (guard decisions), session-lock (navigator.locks)
+               auth-guard (guard decisions), session-lock (navigator.locks),
+               article-form (validators = Article model, image check, FormData builder),
+               markdown-editor (toolbar edits)
 server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
@@ -147,6 +153,17 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
   - Watch `auth.user?.id`, not the token, to refetch on login or logout.
   - `useSsrStatus(code)` for real 404/502 statuses.
   - `usePageSeo(() => ({ title, description, path, image, type, noindex, article }))`.
+- **Articles (step 4):**
+  - `ArticleForm` sends `articleFormData()` (always multipart) with `$api`; 422s go next to
+    title / body / status / cover image (`useServerErrors`), everything else above the form.
+    Leaving with unsaved changes asks first (route leave + `beforeunload`).
+  - `MarkdownEditor`: toolbar edits are pure functions (`formatEdit`), applied with
+    `document.execCommand('insertText')` so Ctrl+Z works (falls back to setting the value).
+    Ctrl/⌘+B, I, K. "Side by side" appears only at ≥ 900px. The preview is debounced in split mode.
+  - `CoverImageInput`: Upload dragger with `before-upload` returning false (nothing uploads
+    by itself), 16:9 preview from an object URL, Replace / Remove / Undo. `checkImageFile`
+    mirrors Rails: signature bytes (not the name or declared type) and 5 MB.
+  - The form pages render a skeleton until `auth.isLoggedIn`, so Tabs/Upload never hydrate.
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -175,8 +192,14 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       /signup, /me and the login/refresh/logout calls through the proxy (curl). **Not yet checked
       in a browser** (hydration warnings, the cross-tab lock, 401 → refresh → retry after the
       15-minute token expiry).
-- [ ] 4. Article create/edit/delete with the Markdown editor (decision 7) and cover image upload
-      (local preview, client-side type/size check, remove/undo; send with the form)
+- [x] 4. Article create/edit/delete: `/articles/new`, `/articles/:id/edit` (author only, else a
+      403 panel), Markdown editor (decision 7), cover image (preview, client-side type/size
+      check, replace/remove/undo, sent as multipart), 422 errors per field, Edit/Delete on the
+      detail page (author only, Popconfirm, then the list). Checked: typecheck, Vitest (toolbar
+      edits, validators, image check, FormData), and in headless Edge against `npm run dev`:
+      create with cover → detail, edit + remove cover, mocked 422 under the fields, bob gets
+      403 on edit and no buttons, delete → list, guest → /login. **Not checked:** in
+      `npm run preview` (workerd), a real Rails 422 for an upload, Safari/Firefox.
 - [ ] 5. Comments (plain text, display name, public/private, author can delete), public profile
       page (SSR + SEO), my profile (username, email, avatar: extend `pages/me.vue`, then
       `auth.setUser()`), password change (adopt the returned session with `auth.setSession()`),
@@ -205,12 +228,23 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Linkify:** markdown-it 15 links `https://…` and emails, not bare `www.` hosts (kept on purpose).
 - **Bundle size:** sanitize-html bundles postcss (~60 KB, never called) into the article chunk.
   It could be stubbed in the client build.
-- **Not verified:** highlighted code rendered inside workerd (no Markdown article exists yet).
-  Check it after step 4.
+- **Not verified:** highlighted code rendered inside workerd. Articles with code blocks can now
+  be written in the app; check them in `npm run preview`.
 - **Auth limits (step 3):** no proactive refresh before the token expires; the first request after
   15 minutes gets a 401 and is retried after a refresh. Logging out in one tab doesn't update other
   tabs until their next request (401 → refresh fails → /login). A failed refresh in `$api`
   sends the user to /login even on pages that don't need login (decision 2).
+- **Header menu:** `a-menu mode="horizontal"` measures itself for the "…" overflow with a
+  ResizeObserver, which sometimes re-rendered it mid-hydration ("Hydration children mismatch",
+  then `Cannot read properties of null (reading 'nodeType')`, and client navigation broke).
+  Fixed with `disabled-overflow` (one item). Re-enable only with that race in mind.
+- **Body length:** multipart encoding turns every `
+` into `
+`, so Rails stores CRLF and
+  counts a line break as 2 characters. `bodyLength()` counts the same way (tested against
+  FormData). The editor counter uses it.
+- **"edited" label:** saving a cover image touches `updated_at` a few ms after `created_at`,
+  so the detail page shows "edited" only when they are more than a minute apart.
 - **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
   outside the project, against `npm run dev` (Vue logs mismatches there).
 

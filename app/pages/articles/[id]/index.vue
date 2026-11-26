@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
+
 import type { Article } from '~/types'
 
 // One article, server-rendered with SEO tags: GET /api/v1/articles/:id
@@ -37,7 +40,13 @@ watch(id, () => {
   coverFailed.value = false
 })
 
-const edited = computed(() => article.value !== null && article.value !== undefined && article.value.updated_at !== article.value.created_at)
+// "edited" only for a later change: saving a new article's cover image
+// touches updated_at a few milliseconds after created_at.
+const EDIT_TOLERANCE_MS = 60_000
+const edited = computed(() => {
+  const a = article.value
+  return !!a && Date.parse(a.updated_at) - Date.parse(a.created_at) > EDIT_TOLERANCE_MS
+})
 
 usePageSeo(() => {
   const a = article.value
@@ -60,6 +69,34 @@ usePageSeo(() => {
     article: { publishedTime: a.created_at, modifiedTime: a.updated_at, author: a.author.username },
   }
 })
+
+// Edit and Delete, for the author only. auth.user is null during SSR and
+// hydration, so the buttons appear only after the session is known.
+const canModify = computed(() => !!article.value && auth.isAuthor(article.value.user_id))
+
+const { $api } = useNuxtApp()
+const deleting = ref(false)
+
+// DELETE /api/v1/articles/:id (after the Popconfirm), then to the list.
+async function deleteArticle() {
+  if (!article.value || deleting.value) return
+  deleting.value = true
+  try {
+    await $api(`/articles/${article.value.id}`, { method: 'DELETE' })
+    message.success('Article deleted.')
+    await navigateTo('/articles', { replace: true })
+  } catch (error) {
+    const apiError = toApiError(error)
+    if (apiError.status === 404) {
+      message.info('This article was already deleted.')
+      await navigateTo('/articles', { replace: true })
+    } else {
+      message.error(apiError.message)
+    }
+  } finally {
+    deleting.value = false
+  }
+}
 
 // Back to the previous page of this app (keeps the list's page number),
 // otherwise to the list.
@@ -93,6 +130,26 @@ function goBack() {
     <a-page-header :title="article.title" class="article-header" @back="goBack">
       <template v-if="article.status !== 'public'" #tags>
         <StatusTag :status="article.status" />
+      </template>
+
+      <template v-if="canModify" #extra>
+        <LinkButton :to="`/articles/${article.id}/edit`">
+          <template #icon><EditOutlined /></template>
+          Edit
+        </LinkButton>
+        <a-popconfirm
+          title="Delete this article?"
+          description="Its comments are deleted too. This cannot be undone."
+          ok-text="Delete"
+          :ok-button-props="{ danger: true, loading: deleting }"
+          placement="bottomRight"
+          @confirm="deleteArticle"
+        >
+          <a-button danger :loading="deleting">
+            <template #icon><DeleteOutlined /></template>
+            Delete
+          </a-button>
+        </a-popconfirm>
       </template>
 
       <a-typography-text type="secondary" class="article-byline">

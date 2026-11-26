@@ -47,7 +47,11 @@ function onMenuClick({ key }: { key: string | number }) {
   <a-layout-header class="app-header">
     <NuxtLink to="/articles" class="app-name">DevBlog</NuxtLink>
 
-    <a-menu theme="dark" mode="horizontal" :selected-keys="selectedKeys" class="app-menu">
+    <!-- disabled-overflow: the responsive "…" collapse measures the menu
+         with a ResizeObserver, which can re-render it while it is still
+         hydrating (Vue then crashes with "reading 'nodeType'" and client
+         navigation breaks). One item never needs to collapse. -->
+    <a-menu theme="dark" mode="horizontal" :selected-keys="selectedKeys" disabled-overflow class="app-menu">
       <a-menu-item key="articles">
         <NuxtLink to="/articles">Articles</NuxtLink>
       </a-menu-item>
@@ -66,6 +70,9 @@ function onMenuClick({ key }: { key: string | number }) {
         </button>
         <template #overlay>
           <a-menu @click="onMenuClick">
+            <a-menu-item key="new-article">
+              <NuxtLink to="/articles/new">New article</NuxtLink>
+            </a-menu-item>
             <a-menu-item key="me">
               <NuxtLink to="/me">My profile</NuxtLink>
             </a-menu-item>
@@ -96,7 +103,7 @@ function onMenuClick({ key }: { key: string | number }) {
 }
 .app-menu {
   flex: 1;
-  min-width: 0; /* lets the menu collapse into "..." on narrow screens */
+  min-width: 0;
 }
 .app-user {
   display: flex;
