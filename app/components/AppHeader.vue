@@ -76,6 +76,12 @@ function onMenuClick({ key }: { key: string | number }) {
             <a-menu-item key="me">
               <NuxtLink to="/me">My profile</NuxtLink>
             </a-menu-item>
+            <a-menu-item key="public-profile">
+              <NuxtLink :to="profilePath(auth.user.username)">Public profile</NuxtLink>
+            </a-menu-item>
+            <a-menu-item key="password">
+              <NuxtLink to="/me/password">Change password</NuxtLink>
+            </a-menu-item>
             <a-menu-divider />
             <a-menu-item key="logout" :disabled="loggingOut">Log out</a-menu-item>
           </a-menu>

@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–4 done (branch `port-blog-ui`). Remaining features are built from scratch
+Steps 1–5 done (branch `port-blog-ui`). Remaining features are built from scratch
 against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
@@ -108,22 +108,28 @@ app/
   pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
                             client once logged in, 404 / 403 (not the author) panels
   pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
-  pages/me.vue            own account, read-only for now (middleware 'auth'); step 5 adds editing
-  components/  AppHeader (guest buttons / avatar menu: New article, My profile, Log out),
-               LinkButton, UserAvatar, UserChip, StatusTag, LocalTime, ArticleListItem,
-               MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput
+  pages/me/index.vue      own account (middleware 'auth'): ProfileForm, Security card (link to
+                            the password page, "Log out everywhere" with Popconfirm)
+  pages/me/password.vue   password change (middleware 'auth'), success panel
+  pages/users/[username].vue  SSR public profile + SEO, 404, 301 to the real username case
+  components/  AppHeader (guest buttons / avatar menu: New article, My profile, Public profile,
+               Change password, Log out), LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
+               ArticleListItem, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
+               UrlPagination, ArticleComments, ProfileForm, AvatarInput
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
   stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
-                  setSession, setUser, clear, isAuthor(id)
+                  changePassword, logoutEverywhere, setSession, setUser, clear, isAuthor(id)
   types/       API shapes
   utils/       markdown, api-errors (toApiError, fullMessages, formErrors), format, profile,
                redirect (safeRedirect, loginLocation), auth-rules (validators = User model),
                auth-guard (guard decisions), session-lock (navigator.locks),
                article-form (validators = Article model, image check, FormData builder),
-               markdown-editor (toolbar edits)
+               markdown-editor (toolbar edits), pagination (pageParams, pageQuery,
+               lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
+               profileFormData), format (formatDate, formatMonth)
 server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
@@ -164,6 +170,28 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
     by itself), 16:9 preview from an object URL, Replace / Remove / Undo. `checkImageFile`
     mirrors Rails: signature bytes (not the name or declared type) and 5 MB.
   - The form pages render a skeleton until `auth.isLoggedIn`, so Tabs/Upload never hydrate.
+- **Comments and profiles (step 5):**
+  - `ArticleComments` (under the article card): not awaited, but SSR still renders the public
+    comments. Refetches when `auth.isAuthor(article.user_id)` changes (the author also gets
+    non-public ones, shown with a StatusTag). Sorted newest first on the client (the API sends
+    oldest first). The name is `author.username` (links to the profile) with its tiny avatar;
+    old comments without `author` show the free-text `commenter`, no link. New comments are
+    sent as `status: 'public'` without `commenter`. Posting and deleting update the list
+    locally; a 404 on delete removes it too.
+  - Public profile: `/users/:username` is fetched with `encodeURIComponent`. A different case or
+    a page past the last 301s to the canonical URL. Description "N public articles. Joined
+    <Month YYYY>" (`formatMonth`, UTC, so SSR = client), og:image = avatar thumb, type `profile`.
+    Your own profile shows "Edit profile" once auth is known.
+  - `UrlPagination` holds the URL pagination of both lists (crawlable page links, the size
+    changer added after mount, scroll to top).
+  - `ProfileForm` sends `profileFormData()` (multipart) to `PATCH /me`, then `auth.setUser()`;
+    422 under username / email / avatar. `AvatarInput` = CoverImageInput's logic with a round
+    96px preview (Replace, Remove, Keep current, Undo remove), same `checkImageFile`.
+  - `auth.changePassword` / `auth.logoutEverywhere` replace or clear the refresh cookie, so they
+    run under the session lock (a concurrent refresh with the old cookie would fail and clear
+    the new one). They can't use `$api`: its 401 → refresh would wait for the lock they hold.
+    So they do their own Bearer + one refresh-and-retry outside the lock. After a password
+    change, other tabs of the same browser stay logged in: they share the new cookie.
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -200,11 +228,18 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       create with cover → detail, edit + remove cover, mocked 422 under the fields, bob gets
       403 on edit and no buttons, delete → list, guest → /login. **Not checked:** in
       `npm run preview` (workerd), a real Rails 422 for an upload, Safari/Firefox.
-- [ ] 5. Comments (plain text, display name, public/private, author can delete), public profile
-      page (SSR + SEO), my profile (username, email, avatar: extend `pages/me.vue`, then
-      `auth.setUser()`), password change (adopt the returned session with `auth.setSession()`),
-      log out everywhere (then `auth.clear()`). Add "Public profile" and "Change password" to the
-      header menu.
+- [x] 5. Comments (plain text, username + tiny avatar, newest first, form for logged-in users,
+      author deletes with Popconfirm), public profile `/users/:username` (SSR, SEO, 404, paginated
+      public articles), my profile (username, email, avatar with preview/remove, 422 per field),
+      password change (`/me/password`, adopts the new session, says other sessions were logged
+      out), log out everywhere, header menu items. Checked: typecheck, Vitest, SSR with curl
+      (profile tags, 404, 301s, comments in the HTML), and in headless Edge against
+      `npm run dev` with no hydration warnings: guest view, bob posts (empty → client error) and
+      gets a username 422, alice deletes, carol uploads and removes an avatar, gets a wrong
+      current password 422, changes the password and a second browser context is logged out.
+      **Not checked:** `npm run preview` (workerd), a real Rails 422 for an avatar upload,
+      Safari/Firefox. Comments have no "private" option in the form (the API supports it; only
+      the article's author would ever see one).
 - [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
       `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
 

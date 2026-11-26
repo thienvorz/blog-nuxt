@@ -1,4 +1,4 @@
-import type { LoginParams, SessionResponse, SignupParams, User } from '~/types'
+import type { LoginParams, PasswordParams, SessionResponse, SignupParams, User } from '~/types'
 
 // Who is using the app, and the session.
 //
@@ -43,7 +43,7 @@ export const useAuthStore = defineStore('auth', () => {
     status.value = 'authenticated'
   }
 
-  // After GET/PATCH /me (step 5): the user changed, the session did not.
+  // After PATCH /me: the user changed, the session did not.
   function setUser(newUser: User) {
     user.value = newUser
   }
@@ -111,6 +111,44 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // A Bearer request that also replaces or clears the refresh cookie (the
+  // password change and "log out everywhere"). It runs under the session lock
+  // like a refresh: a refresh in another tab that carried the old cookie
+  // would fail and clear the new cookie. It cannot go through $api, whose
+  // 401 → refresh would wait for the lock this request holds; so it does the
+  // same retry itself, outside the lock. If the refresh fails the user is a
+  // guest and the 401 is thrown.
+  async function cookieRequest<T>(path: string, options: { method: 'PATCH' | 'DELETE'; body?: Record<string, unknown> }): Promise<T> {
+    await refreshing
+    const send = () =>
+      withSessionLock(() =>
+        authFetch<T>(path, { ...options, headers: { Authorization: `Bearer ${accessToken ?? ''}` } }),
+      )
+    try {
+      return await send()
+    } catch (error) {
+      const status = (error as { response?: { status?: number } } | null)?.response?.status
+      if (status !== 401 || !(await refresh())) throw error
+      return send()
+    }
+  }
+
+  // PATCH /me/password. Rails revokes every session of the user, including
+  // this one, and answers with a new session (and cookie), adopted at once.
+  // Errors (422 current_password / password / password_confirmation) are
+  // thrown to the form.
+  async function changePassword(params: PasswordParams) {
+    const session = await cookieRequest<SessionResponse>('/me/password', { method: 'PATCH', body: { ...params } })
+    setSession(session)
+  }
+
+  // DELETE /auth/sessions: every session of the user ends, this one too.
+  // On failure the user stays logged in and the error is thrown.
+  async function logoutEverywhere() {
+    await cookieRequest('/auth/sessions', { method: 'DELETE' })
+    clear()
+  }
+
   // Compares ids, so it works for an article's user_id or author.id.
   function isAuthor(userId: number): boolean {
     return user.value !== null && user.value.id === userId
@@ -129,6 +167,8 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     signup,
     logout,
+    changePassword,
+    logoutEverywhere,
     isAuthor,
   }
 })

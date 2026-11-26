@@ -4,27 +4,11 @@ import type { ArticlesResponse } from '~/types'
 // The article list, server-rendered: GET /api/v1/articles?page=&per_page=
 // The page lives in the URL (?page=2&per_page=20), so reloads, the back
 // button and shared links keep it, and crawlers can follow the page links.
-const DEFAULT_PER_PAGE = 10
-const MAX_PER_PAGE = 100 // Paginatable::MAX_PER_PAGE
-const PAGE_SIZE_OPTIONS = ['5', '10', '20', '50']
-
 const route = useRoute()
 const auth = useAuthStore()
 
-function positiveInt(value: unknown, fallback: number): number {
-  const number = typeof value === 'string' ? Number(value) : Number.NaN
-  return Number.isInteger(number) && number > 0 ? number : fallback
-}
-const page = computed(() => positiveInt(route.query.page, 1))
-const perPage = computed(() => Math.min(positiveInt(route.query.per_page, DEFAULT_PER_PAGE), MAX_PER_PAGE))
-
-// Defaults are left out of the URL to keep it short.
-function pageQuery(newPage: number, newPerPage = perPage.value) {
-  return {
-    ...(newPage > 1 ? { page: String(newPage) } : {}),
-    ...(newPerPage !== DEFAULT_PER_PAGE ? { per_page: String(newPerPage) } : {}),
-  }
-}
+const page = computed(() => pageParams(route.query).page)
+const perPage = computed(() => pageParams(route.query).perPage)
 
 const { data, error, status, refresh } = await useApiFetch<ArticlesResponse>('/articles', {
   query: { page, per_page: perPage },
@@ -35,10 +19,8 @@ if (error.value) useSsrStatus(error.value.statusCode ?? 502)
 // Past the last page (e.g. ?page=99): go to the real last page. During SSR
 // this is an HTTP redirect.
 async function redirectPastLastPage() {
-  const meta = data.value?.meta
-  if (meta && meta.total_count > 0 && page.value > meta.total_pages) {
-    await navigateTo({ query: pageQuery(meta.total_pages) }, { replace: true })
-  }
+  const target = lastPageRedirect(data.value?.meta, page.value)
+  if (target) await navigateTo({ query: pageQuery(target, perPage.value) }, { replace: true })
 }
 await redirectPastLastPage()
 watch(data, redirectPastLastPage)
@@ -66,33 +48,6 @@ usePageSeo(() => ({
   path: page.value > 1 ? `/articles?page=${page.value}` : '/articles',
   noindex: !!error.value,
 }))
-
-// Prev/next, "…" jumps and the page-size select. (Number links navigate by
-// themselves; the same navigation from here is then a no-op.)
-function onChange(newPage: number, newPerPage: number) {
-  // A new page size starts again from page 1.
-  const target = newPerPage === perPage.value ? newPage : 1
-  navigateTo({ query: pageQuery(target, newPerPage) })
-}
-
-function showTotal(total: number, range: [number, number]) {
-  return `${range[0]}–${range[1]} of ${total} articles`
-}
-
-// The page-size <a-select> inside a-pagination generates its element id
-// differently on the server ("rc_select_TEST_OR_SSR") and in the browser
-// ("rc_select_0"), a hydration mismatch. So SSR renders the pagination without
-// it (the page links, which crawlers need, are unaffected) and it is added
-// once mounted, as a normal update.
-const showSizeChanger = ref(false)
-onMounted(() => {
-  showSizeChanger.value = true
-})
-
-// Scroll to the top when the page changes through the pagination links.
-watch(page, () => {
-  if (import.meta.client) window.scrollTo({ top: 0 })
-})
 </script>
 
 <template>
@@ -123,28 +78,7 @@ watch(page, () => {
     </template>
   </a-list>
 
-  <a-pagination
-    v-if="totalCount > 0"
-    class="list-pagination"
-    :current="page"
-    :page-size="perPage"
-    :total="totalCount"
-    :page-size-options="PAGE_SIZE_OPTIONS"
-    :show-total="showTotal"
-    :show-size-changer="showSizeChanger"
-    @change="onChange"
-  >
-    <!-- Page numbers are real links (href), so crawlers can follow them and
-         clicking navigates through the router. `custom`, because the
-         router's "active" check ignores the query, so every page link would
-         be marked aria-current="page". -->
-    <template #itemRender="{ page: itemPage, type, originalElement }">
-      <NuxtLink v-if="type === 'page'" v-slot="{ href, navigate }" :to="{ query: pageQuery(itemPage) }" custom>
-        <a :href="href ?? undefined" :aria-current="itemPage === page ? 'page' : undefined" @click="navigate">{{ itemPage }}</a>
-      </NuxtLink>
-      <component :is="originalElement" v-else />
-    </template>
-  </a-pagination>
+  <UrlPagination :page="page" :per-page="perPage" :total="totalCount" noun="articles" />
 </template>
 
 <style scoped>
@@ -161,9 +95,5 @@ watch(page, () => {
 }
 .list-error {
   margin: 16px 0;
-}
-.list-pagination {
-  margin-top: 24px;
-  text-align: right;
 }
 </style>

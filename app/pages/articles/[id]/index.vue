@@ -183,6 +183,8 @@ function goBack() {
     <a-card>
       <MarkdownContent :source="article.body" />
     </a-card>
+
+    <ArticleComments :key="article.id" :article-id="article.id" :article-user-id="article.user_id" />
   </article>
 </template>
 
