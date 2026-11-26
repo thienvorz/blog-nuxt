@@ -1,0 +1,10 @@
+# Copy to .dev.vars (git-ignored) for `npm run preview`, which runs the
+# production build in the local Workers runtime (wrangler dev on port 5173).
+# `npm run dev` does not need this file: it uses the defaults in nuxt.config.ts.
+
+# Where the Worker forwards /api/** and /rails/active_storage/**.
+NUXT_RAILS_URL=http://localhost:3000
+
+# Public origin of the site (canonical and Open Graph URLs). Required by
+# production builds; the preview runs on http://localhost:5173.
+NUXT_PUBLIC_SITE_URL=http://localhost:5173

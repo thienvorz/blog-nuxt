@@ -1,0 +1,5 @@
+/* Global styles. Ant Design's reset (ant-design-vue/dist/reset.css) is loaded
+   before this file (nuxt.config.ts `css`). */
+body {
+  background: #f5f5f5;
+}

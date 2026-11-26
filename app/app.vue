@@ -1,6 +1,19 @@
+<script setup lang="ts">
+// Page titles: pages set their own title, shown as "<title> · DevBlog".
+useHead({
+  htmlAttrs: { lang: 'en' },
+  titleTemplate: (title) => (title ? `${title} · DevBlog` : 'DevBlog'),
+  link: [{ rel: 'icon', href: '/favicon.ico' }],
+})
+</script>
+
 <template>
-  <div>
+  <!-- AExtractStyle (from @ant-design-vue/nuxt, antd.extractStyle) collects
+       Ant Design's CSS-in-JS styles during SSR and inlines them in <head>. -->
+  <AExtractStyle>
     <NuxtRouteAnnouncer />
-    <NuxtWelcome />
-  </div>
+    <NuxtLayout>
+      <NuxtPage />
+    </NuxtLayout>
+  </AExtractStyle>
 </template>

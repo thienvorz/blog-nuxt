@@ -3,22 +3,35 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "dev": "nuxt dev --port 5173 --strictPort",
     "build": "nuxt build",
-    "dev": "nuxt dev",
-    "generate": "nuxt generate",
-    "preview": "npm run build && wrangler pages dev",
+    "preview": "npm run build && wrangler dev --port 5173",
+    "deploy": "npm run build && wrangler deploy",
+    "typecheck": "nuxt typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "postinstall": "nuxt prepare",
-    "deploy": "npm run build && wrangler pages deploy",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
+    "@ant-design/icons-vue": "^7.0.1",
+    "@pinia/nuxt": "^1.0.3",
+    "ant-design-vue": "^4.2.6",
     "nuxt": "^4.7.0",
+    "pinia": "^4.1.0",
     "vue": "^3.5.45",
     "vue-router": "^5.4.0"
   },
   "devDependencies": {
+    "@ant-design-vue/nuxt": "^1.4.6",
     "@types/node": "^26.6.11",
     "nitro-cloudflare-dev": "^0.2.2",
+    "typescript": "~6.0.0",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.3.14",
     "wrangler": "^4.168.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
