@@ -1,0 +1,155 @@
+<script setup lang="ts">
+import type { Article } from '~/types'
+
+// One article, server-rendered with SEO tags: GET /api/v1/articles/:id
+// Only numeric ids match; /articles/abc is the 404 page.
+definePageMeta({
+  validate: (route) => /^\d+$/.test(String(route.params.id)),
+})
+
+const route = useRoute()
+const auth = useAuthStore()
+const id = computed(() => Number(route.params.id))
+
+const { data: article, error, status, refresh } = await useApiFetch<Article>(() => `/articles/${id.value}`)
+
+const notFound = computed(() => error.value?.statusCode === 404)
+const loadError = computed(() => (error.value && !notFound.value ? toApiError(error.value).message : null))
+
+// Real HTTP status for crawlers: 404 for a missing (or someone else's
+// private) article, 502 when the API is down.
+if (error.value) useSsrStatus(notFound.value ? 404 : (error.value.statusCode ?? 502))
+
+// The server renders as a guest, so a private article answers 404 there even
+// for its author. Once the client knows the user (and on login/logout), fetch
+// again when the result may depend on who is asking: after an error, or for a
+// non-public article.
+watch(
+  () => auth.user?.id,
+  () => {
+    if (error.value || (article.value && article.value.status !== 'public')) refresh()
+  },
+)
+
+// Hide the cover if its image cannot be served, instead of a broken image.
+const coverFailed = ref(false)
+watch(id, () => {
+  coverFailed.value = false
+})
+
+const edited = computed(() => article.value !== null && article.value !== undefined && article.value.updated_at !== article.value.created_at)
+
+usePageSeo(() => {
+  const a = article.value
+  if (!a) {
+    return {
+      title: notFound.value ? 'Article not found' : 'Error',
+      path: `/articles/${id.value}`,
+      noindex: true,
+    }
+  }
+  return {
+    title: a.title,
+    description: markdownExcerpt(a.body) || `An article by ${a.author.username} on DevBlog.`,
+    path: `/articles/${a.id}`,
+    image: a.cover_image?.detail,
+    imageAlt: `Cover image for ${a.title}`,
+    type: 'article',
+    // Private and archived articles are only ever shown to their author.
+    noindex: a.status !== 'public',
+    article: { publishedTime: a.created_at, modifiedTime: a.updated_at, author: a.author.username },
+  }
+})
+
+// Back to the previous page of this app (keeps the list's page number),
+// otherwise to the list.
+function goBack() {
+  if (window.history.state?.back) useRouter().back()
+  else navigateTo('/articles')
+}
+</script>
+
+<template>
+  <a-skeleton v-if="status === 'pending' && !article && !error" active />
+
+  <a-result
+    v-else-if="notFound"
+    status="404"
+    title="Article not found"
+    sub-title="It does not exist, or it is private and you are not its author."
+  >
+    <template #extra>
+      <LinkButton to="/articles" type="primary">Back to articles</LinkButton>
+    </template>
+  </a-result>
+
+  <a-result v-else-if="loadError" status="error" title="Could not load the article" :sub-title="loadError">
+    <template #extra>
+      <a-button type="primary" @click="refresh()">Retry</a-button>
+    </template>
+  </a-result>
+
+  <article v-else-if="article">
+    <a-page-header :title="article.title" class="article-header" @back="goBack">
+      <template v-if="article.status !== 'public'" #tags>
+        <StatusTag :status="article.status" />
+      </template>
+
+      <a-typography-text type="secondary" class="article-byline">
+        <UserChip :username="article.author.username" :avatar-url="article.author.avatar?.tiny" :size="32" />
+        <span aria-hidden="true">·</span>
+        <LocalTime :iso="article.created_at" />
+        <template v-if="edited">
+          <span aria-hidden="true">·</span>
+          <span>edited <LocalTime :iso="article.updated_at" /></span>
+        </template>
+      </a-typography-text>
+    </a-page-header>
+
+    <!-- The "detail" variant fits within 1600×900 and is never cropped. -->
+    <img
+      v-if="article.cover_image && !coverFailed"
+      :src="article.cover_image.detail"
+      :alt="`Cover image for ${article.title}`"
+      class="article-cover"
+      @error="coverFailed = true"
+    />
+
+    <a-alert
+      v-if="article.status === 'archived'"
+      type="info"
+      show-icon
+      message="This article is archived, so it does not appear in the article list."
+      class="article-alert"
+    />
+
+    <a-card>
+      <MarkdownContent :source="article.body" />
+    </a-card>
+  </article>
+</template>
+
+<style scoped>
+.article-header {
+  padding: 0 0 16px;
+}
+.article-header :deep(.ant-page-header-heading-title) {
+  white-space: normal; /* long titles wrap instead of being cut off */
+}
+.article-byline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.article-cover {
+  display: block;
+  max-width: 100%; /* never upscale a small image */
+  height: auto;
+  margin: 0 auto 16px;
+  border-radius: 8px;
+}
+.article-alert {
+  margin-bottom: 16px;
+}
+</style>

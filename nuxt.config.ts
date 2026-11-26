@@ -10,7 +10,36 @@ export default defineNuxtConfig({
   // 3000, which is Rails itself).
   devServer: { host: 'localhost', port: 5173 },
 
-  modules: ['@ant-design-vue/nuxt', '@pinia/nuxt', 'nitro-cloudflare-dev'],
+  modules: [
+    '@ant-design-vue/nuxt',
+    // @ant-design-vue/nuxt adds 'ant-design-vue' to build.transpile, which
+    // Nuxt also uses as the browser's optimizeDeps.exclude. In `nuxt dev` the
+    // browser then loads Ant Design as ~600 separate modules (1,200+ requests
+    // per page), enough for Chromium to fail with ERR_INSUFFICIENT_RESOURCES
+    // and never hydrate. Keep it transpiled for the server only, so Vite
+    // pre-bundles it for the browser.
+    (_options, nuxt) => {
+      nuxt.options.build.transpile = nuxt.options.build.transpile.map((entry) =>
+        entry === 'ant-design-vue' ? ({ isServer }: { isServer?: boolean }) => (isServer ? 'ant-design-vue' : false) : entry,
+      )
+    },
+    '@pinia/nuxt',
+    'nitro-cloudflare-dev',
+  ],
+
+  vite: {
+    optimizeDeps: {
+      // Pre-bundled up front, so the first page load doesn't trigger a
+      // "new dependencies found, reloading" cycle.
+      include: [
+        'ant-design-vue/es',
+        '@ant-design/icons-vue',
+        'markdown-it',
+        'sanitize-html',
+        'highlight.js/lib/core',
+      ],
+    },
+  },
 
   // Ant Design Vue through its official module: components are auto-imported
   // as <a-button> etc. `extractStyle` inlines the CSS-in-JS styles into the
