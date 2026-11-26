@@ -8,7 +8,11 @@ const props = defineProps<{
   total: number
   // "articles": "1–10 of 42 articles"
   noun: string
+  // Kept on every page link, e.g. the search: { q: 'rails' }.
+  query?: Record<string, string>
 }>()
+
+const linkQuery = (page: number, perPage: number) => ({ ...props.query, ...pageQuery(page, perPage) })
 
 const PAGE_SIZE_OPTIONS = ['5', '10', '20', '50']
 
@@ -17,7 +21,7 @@ const PAGE_SIZE_OPTIONS = ['5', '10', '20', '50']
 function onChange(newPage: number, newPerPage: number) {
   // A new page size starts again from page 1.
   const target = newPerPage === props.perPage ? newPage : 1
-  navigateTo({ query: pageQuery(target, newPerPage) })
+  navigateTo({ query: linkQuery(target, newPerPage) })
 }
 
 function showTotal(total: number, range: [number, number]) {
@@ -60,7 +64,7 @@ watch(
          router's "active" check ignores the query, so every page link would
          be marked aria-current="page". -->
     <template #itemRender="{ page: itemPage, type, originalElement }">
-      <NuxtLink v-if="type === 'page'" v-slot="{ href, navigate }" :to="{ query: pageQuery(itemPage, perPage) }" custom>
+      <NuxtLink v-if="type === 'page'" v-slot="{ href, navigate }" :to="{ query: linkQuery(itemPage, perPage) }" custom>
         <a :href="href ?? undefined" :aria-current="itemPage === page ? 'page' : undefined" @click="navigate">{{ itemPage }}</a>
       </NuxtLink>
       <component :is="originalElement" v-else />

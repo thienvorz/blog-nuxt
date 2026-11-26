@@ -24,6 +24,7 @@ export default defineNuxtConfig({
       )
     },
     '@pinia/nuxt',
+    '@vueuse/nuxt',
     'nitro-cloudflare-dev',
   ],
 
@@ -37,6 +38,7 @@ export default defineNuxtConfig({
         'markdown-it',
         'sanitize-html',
         'highlight.js/lib/core',
+        '@vueuse/core',
       ],
     },
   },

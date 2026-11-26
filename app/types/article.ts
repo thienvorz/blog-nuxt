@@ -47,8 +47,9 @@ export interface ArticleParams {
   remove_cover_image?: boolean
 }
 
-// GET /articles
+// GET /articles (and GET /articles?q=... for a search: then meta.query echoes
+// the query that was searched, after Rails trimmed it).
 export interface ArticlesResponse {
   articles: ArticleListItem[]
-  meta: PaginationMeta
+  meta: PaginationMeta & { query?: string }
 }

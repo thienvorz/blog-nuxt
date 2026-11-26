@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SearchOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
 // The site header: brand, main menu and the account area.
@@ -57,6 +58,13 @@ function onMenuClick({ key }: { key: string | number }) {
       </a-menu-item>
     </a-menu>
 
+    <!-- Wide screens: the search box. Phones: an icon to /articles, which
+         has its own search input. (CSS only, so SSR = client.) -->
+    <HeaderSearch class="app-search" />
+    <NuxtLink to="/articles" class="app-search-link" aria-label="Search articles">
+      <SearchOutlined />
+    </NuxtLink>
+
     <div class="app-user">
       <template v-if="auth.status === 'guest'">
         <LinkButton :to="{ path: '/login', query: loginQuery }" ghost>Log in</LinkButton>
@@ -110,6 +118,19 @@ function onMenuClick({ key }: { key: string | number }) {
 .app-menu {
   flex: 1;
   min-width: 0;
+}
+.app-search-link {
+  display: none;
+  color: #fff;
+  font-size: 18px;
+}
+@media (max-width: 720px) {
+  .app-search {
+    display: none;
+  }
+  .app-search-link {
+    display: inline-flex;
+  }
 }
 .app-user {
   display: flex;

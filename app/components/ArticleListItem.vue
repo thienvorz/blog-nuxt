@@ -7,6 +7,8 @@ const props = defineProps<{
   article: ArticleListItem
   // Hide the author, e.g. on that author's own profile page.
   hideAuthor?: boolean
+  // Search results: mark this query in the title and the excerpt.
+  highlight?: string
 }>()
 
 // If an image variant cannot be served (e.g. libvips is missing on the API),
@@ -28,7 +30,7 @@ const articlePath = computed(() => `/articles/${props.article.id}`)
 
     <a-list-item-meta>
       <template #title>
-        <NuxtLink :to="articlePath">{{ article.title }}</NuxtLink>
+        <NuxtLink :to="articlePath"><HighlightText :text="article.title" :query="highlight" /></NuxtLink>
         <StatusTag v-if="article.status !== 'public'" :status="article.status" class="item-tag" />
       </template>
       <template #description>
@@ -42,7 +44,7 @@ const articlePath = computed(() => `/articles/${props.article.id}`)
       </template>
     </a-list-item-meta>
     <!-- Plain text from the API (Markdown already stripped): never v-html. -->
-    <p class="item-excerpt">{{ article.excerpt }}</p>
+    <p class="item-excerpt"><HighlightText :text="article.excerpt" :query="highlight" /></p>
   </a-list-item>
 </template>
 

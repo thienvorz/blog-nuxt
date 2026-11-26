@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–5 done (branch `port-blog-ui`). Remaining features are built from scratch
+Steps 1–5 and search done (branch `port-blog-ui`). Remaining features are built from scratch
 against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
@@ -20,7 +20,7 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | GET / PATCH | `/me` | Bearer | User / multipart `user[username,email,avatar,remove_avatar]` → User |
 | PATCH | `/me/password` | Bearer | `{current_password,password,password_confirmation}` (top level) → 200 Session; 422 `current_password: is incorrect` |
 | GET | `/users/:username` | – | `?page&per_page` → `{user: PublicUser, articles: ListItem[], meta}` (public articles only; case-insensitive) |
-| GET | `/articles` | optional | `?page&per_page` → `{articles: ListItem[], meta}` (public + your own private; never archived) |
+| GET | `/articles` | optional | `?page&per_page&q` → `{articles: ListItem[], meta}` (public + your own private; never archived). With `q`: full-text search, see below |
 | GET | `/articles/:id` | optional | → Article (raw Markdown `body`) |
 | POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author |
 | DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
@@ -39,6 +39,18 @@ Shapes (see `app/types/`, they mirror the serializers):
 - `status`: `public | private | archived`. Image URLs are relative `/rails/active_storage/...` paths.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
+
+**Search** (`GET /articles?q=...`, no separate endpoint; Rails README "Searching articles"):
+- Titles and bodies. Accents and case don't matter, both ways (`hoc rails` = `HỌC RAILS` = "Học Rails",
+  `da nang` = "Đà Nẵng"). Every word must match, as a **word prefix** (`rai` → "rails", `ails` → nothing).
+  No stemming, no stop words.
+- Ordered by relevance (title matches above body-only matches), then newest first.
+- Same visibility, `page`/`per_page` and `meta` as the normal list, plus `meta.query` (the query as searched).
+- `q` is trimmed (Unicode whitespace too), whitespace runs become one space, cut to 100 characters.
+  Empty/whitespace-only or non-string `q` (`q[]=x`) = exactly the normal list, without `meta.query`.
+- Plain words, not a query language: quotes, `&`, `|`, `!`, `:`, `*` and parentheses are ignored.
+  A `q` with no words (`!!!`) = an empty list, not an error.
+- No highlighting and no HTML in the results: the usual list items with plain-text `excerpt`.
 
 **Markdown:** `body` is raw Markdown (10–50,000 chars), returned exactly as typed (may contain HTML).
 `excerpt` is plain text (≤200 chars). Show it as text, never as HTML. Comments are plain text.
@@ -102,7 +114,8 @@ app/
   error.vue               404/error page (own AExtractStyle + default layout)
   layouts/default.vue     a-layout, AppHeader, content max-width 960px, padding 24px 16px
   pages/index.vue         301 → /articles
-  pages/articles/index.vue  SSR list, URL pagination, crawlable page links
+  pages/articles/index.vue  SSR list and search results (?q=), URL pagination, crawlable page links,
+                            own search input (debounced router.replace)
   pages/articles/[id]/index.vue  SSR detail, Markdown, SEO, 404/502 status; Edit + Delete
                             (Popconfirm) for the author only
   pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
@@ -112,11 +125,11 @@ app/
                             the password page, "Log out everywhere" with Popconfirm)
   pages/me/password.vue   password change (middleware 'auth'), success panel
   pages/users/[username].vue  SSR public profile + SEO, 404, 301 to the real username case
-  components/  AppHeader (guest buttons / avatar menu: New article, My profile, Public profile,
-               Change password, Log out), LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
+  components/  AppHeader (search, guest buttons / avatar menu: New article, My profile, Public profile,
+               Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleListItem, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, ProfileForm, AvatarInput
-  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus,
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus, useSearchSuggestions,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
@@ -129,7 +142,9 @@ app/
                article-form (validators = Article model, image check, FormData builder),
                markdown-editor (toolbar edits), pagination (pageParams, pageQuery,
                lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
-               profileFormData), format (formatDate, formatMonth)
+               profileFormData), format (formatDate, formatMonth), search (normalizeSearchQuery,
+               routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
+               snippetAround), latest-request (createLatestRequest)
 server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
@@ -192,6 +207,29 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
     the new one). They can't use `$api`: its 401 → refresh would wait for the lock they hold.
     So they do their own Bearer + one refresh-and-retry outside the lock. After a password
     change, other tabs of the same browser stay logged in: they share the new cookie.
+- **Search:**
+  - Shared rules (`utils/search.ts`): `normalizeSearchQuery` = Rails' trimming (whitespace, 100 chars,
+    non-string → ''). We only search from **2 characters** (`isSearchable`); a shorter `?q=` shows the
+    normal list. Debounce 300 ms (`SEARCH_DEBOUNCE_MS`). VueUse through `@vueuse/nuxt`.
+  - `HeaderSearch` (in AppHeader, hidden ≤ 720px where a search icon links to `/articles`):
+    Ant Design AutoComplete, client-only (rc-select ids differ between SSR and client). The server renders
+    a plain `<form action="/articles">` of the same size, so it works before hydration / without JS.
+    `useSearchSuggestions` (debounced, `per_page=5`, `createLatestRequest`: a new search aborts the
+    previous request and a late older response is dropped). Options: up to 5 articles (title + snippet,
+    highlighted), "See all N results", or one disabled status item (Searching… / No articles match / failed).
+    Enter picks the active option, otherwise opens `/articles?q=`; arrows move; Escape closes.
+  - Results page: same page as the list. `q` comes from the URL, so SSR, shared links and the back button
+    work. The input updates the URL with `router.replace` (no history per keystroke), back to page 1,
+    `per_page` kept; the fetch follows the URL. `UrlPagination :query="{ q }"` keeps q on page links.
+    Stale responses: each query is its own `useFetch` key and `data` follows the current key; within a key
+    Nuxt aborts the previous request (dedupe `cancel`; `$api` passes the AbortSignal on).
+    With q: heading "Results for “q”", count, "Clear search", `a-empty` state, `noindex, follow` and no
+    canonical (`usePageSeo noindex`). Without q the SEO tags are unchanged.
+  - Highlighting without HTML: `highlightSegments(text, query)` → `{ text, match }[]`, rendered by
+    `HighlightText` with `<mark>` in a `v-for`. Matching is accent- and case-insensitive like Rails
+    (folded per character with an index map back to the original, so "hoc" marks "Học"), word prefixes
+    only, query words split on whitespace and the characters Rails ignores, regex characters escaped;
+    overlapping/adjacent matches are merged. Titles and excerpts in the dropdown and the results list.
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -240,6 +278,19 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       **Not checked:** `npm run preview` (workerd), a real Rails 422 for an avatar upload,
       Safari/Firefox. Comments have no "private" option in the form (the API supports it; only
       the article's author would ever see one).
+- [x] Search (between 5 and 6): header search with live suggestions, results page `/articles?q=`,
+      highlighting without v-html (see "Search" above). Checked: typecheck, Vitest (highlight: accents,
+      regex characters, no match, several words, overlapping/adjacent; search: normalizing, URL queries,
+      latest-request, debounce = one request, slow older response doesn't win). Headless Edge, all
+      passed, against `npm run dev` **and** the production build in workerd (`wrangler dev`): one request
+      per typed word, per_page=5, loading / no results / See all, arrows + Enter, Escape, Enter →
+      results, slow older response loses (header and page), router.replace keeps history length,
+      heading/count/clear link, marks on "Đà"/"Nẵng", noindex, pagination keeps q, empty state,
+      1 character → normal list, back/forward, no hydration warnings, phone width. SSR in workerd with curl:
+      results, marks, noindex without canonical, empty state, past-last-page redirect keeps q, a
+      `<script>`/`"><img>` query stays text (parsed with parse5). **Not checked against real Rails**: it
+      answered 500 (`uninitialized constant Article::PgSearch`, it needs a restart after the pg_search gem),
+      so these ran against a mock API that follows the README contract.
 - [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
       `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
 
@@ -280,6 +331,13 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
   FormData). The editor counter uses it.
 - **"edited" label:** saving a cover image touches `updated_at` a few ms after `created_at`,
   so the detail page shows "edited" only when they are more than a minute apart.
+- **Search input type:** rc-select renders the AutoComplete input as `type="search"`, which the browser
+  clears on Escape. HeaderSearch prevents that while the dropdown is open (capture-phase keydown), so the
+  first Escape only closes it. Listen for keys on the `a-input` inside AutoComplete, not on
+  `a-auto-complete` itself (its `@keydown` is never called).
+- **Search highlighting vs Rails:** the highlighter mirrors the README rules (fold accents, word prefixes).
+  If Rails tokenizes some text differently (e.g. `node.js`, `C++`), a result can show no mark or a
+  different one; the result itself is still right.
 - **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
   outside the project, against `npm run dev` (Vue logs mismatches there).
 
