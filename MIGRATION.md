@@ -1,0 +1,196 @@
+# Migration handoff: Nuxt blog on Cloudflare Workers
+
+Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
+Steps 1–2 done (branch `port-blog-ui`). Remaining features are built from scratch
+against the API. If the API needs a change: stop and write a separate prompt.
+
+## API contract (all under `/api/v1`, same origin via the proxy)
+
+Errors: always `{ "errors": { "<field>|base": ["msg", ...] } }`. 401 = missing/expired/revoked
+token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not found
+(also someone else's private article), 422 = validation, 400 = missing param / NUL byte.
+
+| Method | Path | Auth | Body → Response |
+| --- | --- | --- | --- |
+| POST | `/signup` | Origin | `{user:{username,email,password,password_confirmation}}` → 201 Session |
+| POST | `/login` | Origin | `{email,password}` (top level) → 200 Session; 401 `base: Invalid email or password` |
+| POST | `/auth/refresh` | cookie, Origin | no body → 200 Session + rotated cookie; 401 = session over |
+| DELETE | `/auth/logout` | cookie, Origin | → always 204, clears cookie |
+| DELETE | `/auth/sessions` | Bearer | log out everywhere → 204 |
+| GET / PATCH | `/me` | Bearer | User / multipart `user[username,email,avatar,remove_avatar]` → User |
+| PATCH | `/me/password` | Bearer | `{current_password,password,password_confirmation}` (top level) → 200 Session; 422 `current_password: is incorrect` |
+| GET | `/users/:username` | – | `?page&per_page` → `{user: PublicUser, articles: ListItem[], meta}` (public articles only; case-insensitive) |
+| GET | `/articles` | optional | `?page&per_page` → `{articles: ListItem[], meta}` (public + your own private; never archived) |
+| GET | `/articles/:id` | optional | → Article (raw Markdown `body`) |
+| POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author |
+| DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
+| GET | `/articles/:id/comments` | optional | → `{comments: Comment[]}` (author of the article also sees non-public) |
+| POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?}}` → 201 Comment |
+| DELETE | `/articles/:id/comments/:cid` | Bearer | article's author only → 204 |
+
+Shapes (see `app/types/`, they mirror the serializers):
+- Session `{ access_token, expires_in: 900, user: User }`
+- User `{ id, username, email, avatar, created_at }`; only the owner ever gets the email.
+- PublicUser `{ id, username, avatar, created_at }`, ArticleAuthor `{ id, username, avatar }`.
+- `avatar`: `{ thumb (128²), tiny (40²) } | null`.
+- Article `{ id, title, body, status, user_id, author, cover_image, created_at, updated_at }`; the ListItem has `excerpt` instead of `body`.
+- `cover_image`: `{ card (800×450 crop), detail (≤1600×900) } | null`.
+- Comment `{ id, article_id, commenter, author: {id, username, avatar_url}|null, body, status, created_at, updated_at }`.
+- `status`: `public | private | archived`. Image URLs are relative `/rails/active_storage/...` paths.
+
+**Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
+
+**Markdown:** `body` is raw Markdown (10–50,000 chars), returned exactly as typed (may contain HTML).
+`excerpt` is plain text (≤200 chars). Show it as text, never as HTML. Comments are plain text.
+
+**Uploads:** multipart/form-data, field `user[avatar]` / `article[cover_image]`. JPEG/PNG/WebP
+only (Rails checks the file's signature bytes), max 5 MB. An empty field means no change.
+`remove_avatar=true` / `remove_cover_image=true` deletes the image (a new file wins). An invalid
+image fails the whole request (422 under the field name) and saves nothing. Don't set
+`Content-Type` yourself.
+
+**Usernames:** 3–30 characters of `[A-Za-z0-9_]`, unique ignoring case. Passwords: min 8.
+`commenter` defaults to the username.
+
+### JWT auth flow
+- The access token (HS256 JWT, 15 min) comes in the body and is sent as `Authorization: Bearer`.
+  It dies immediately on logout, a password change or log-out-everywhere.
+- The refresh token is the httpOnly cookie `refresh_token`: `SameSite=Strict`,
+  `Path=/api/v1/auth`, 30 days, Secure in production. JavaScript never sees it.
+- Refresh tokens are **single use with reuse detection**. Two refreshes carrying the same
+  cookie (two tabs, or two concurrent requests) revoke the whole session. So run at most one
+  refresh at a time: single-flight within a tab, plus `navigator.locks` across tabs.
+- A password change revokes every session, including the token that made the request. Adopt
+  the returned session immediately.
+- Origin check: signup, login, refresh and logout need `Origin` in the allowed list.
+  Development allows only `http://localhost:5173`; production reads `APP_ORIGIN` on the Rails side.
+
+## Architecture decisions (fixed)
+1. **SSR renders as an anonymous visitor only.** The server never holds the user's token.
+   After hydration the client calls `/auth/refresh` once and keeps the access token in memory
+   (Pinia), never in localStorage or a readable cookie. Login-dependent UI renders identically
+   on server and client until auth is known (`auth.status === 'unknown'` placeholder, or
+   `<ClientOnly>`). If an article 404s during SSR and the user turns out to be logged in,
+   refetch it on the client (already wired in `pages/articles/[id].vue`).
+2. **One API wrapper** (`plugins/api.ts` → `$api`, `useApiFetch`). It adds the Bearer token.
+   On a 401 it refreshes once (one in-flight refresh shared by concurrent requests), then
+   retries. If the refresh fails: clear auth and redirect to `/login`.
+3. **One origin:** the Nitro proxy forwards `/api/**` and `/rails/active_storage/**` to Rails
+   (`NUXT_RAILS_URL`) with cookies and Set-Cookie, in Node and in Workers.
+4. **Ant Design Vue** through `@ant-design-vue/nuxt` (SSR style extraction).
+5. **Markdown:** `renderMarkdown()` is the only HTML source and `<MarkdownContent>` the only `v-html`.
+   - markdown-it with `html: false`, `linkify: true`, `breaks: true`, then sanitize-html
+     (pure JS, runs in Workers). DOMPurify was ruled out: jsdom doesn't run in Workers.
+   - Links: http/https/mailto only, new tab with `rel="noopener noreferrer nofollow"`. Images: http/https only.
+   - highlight.js languages: ruby, javascript, typescript, bash, json, sql, xml/html, css.
+   - All raw HTML is escaped (no inline subset).
+6. **Pinia** via `@pinia/nuxt`; route guards become route middleware; TypeScript kept simple.
+7. **Editor (step 4):** a textarea, no editor library.
+   - Ant Design Tabs "Write" / "Preview" (preview uses MarkdownContent), plus a side-by-side mode on wide screens.
+   - Monospace, auto-size.
+   - Toolbar: bold, italic, heading, link, inline code, code block, bulleted list, numbered list.
+     Buttons wrap the selection or insert a template at the cursor.
+   - A "Markdown supported" help popover.
+8. **SEO:** list, detail and public profile pages are server-rendered with title, description,
+   canonical and Open Graph tags. Absolute URLs come only from `NUXT_PUBLIC_SITE_URL`: required
+   in production (every request answers 500 without it), request origin in dev only.
+
+## What's built
+```
+app/
+  app.vue                 titleTemplate "%s · DevBlog", <AExtractStyle> wrapper
+  error.vue               404/error page (own AExtractStyle + default layout)
+  layouts/default.vue     a-layout, AppHeader, content max-width 960px, padding 24px 16px
+  pages/index.vue         301 → /articles
+  pages/articles/index.vue  SSR list, URL pagination, crawlable page links
+  pages/articles/[id].vue   SSR detail, Markdown, SEO, 404/502 status
+  components/  AppHeader, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
+               ArticleListItem, MarkdownContent
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus
+  plugins/     api.ts ($api), auth.client.ts (sets guest after hydration; step 3 replaces)
+  stores/auth.ts  status 'unknown'|'guest'|'authenticated', user, isLoggedIn, isAuthor(id)
+  types/       API shapes      utils/ markdown, api-errors (toApiError, fullMessages), format, profile
+server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
+server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
+shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
+```
+- **Proxy:**
+  - Re-adds `Accept`, which h3 drops. Uses `redirect: 'manual'`.
+  - Refuses paths that normalize outside the two prefixes (`/api/../x`, `%2e%2e`).
+  - Answers 502 in Rails' error format when Rails is down.
+  - During SSR, `$api` calls the proxy in-process without user cookies.
+- **Data fetching:** `await useApiFetch<T>('/articles', { query: { page } })`.
+  - Watch `auth.user?.id`, not the token, to refetch on login or logout.
+  - `useSsrStatus(code)` for real 404/502 statuses.
+  - `usePageSeo(() => ({ title, description, path, image, type, noindex, article }))`.
+- **UI conventions:**
+  - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
+  - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
+  - `<LocalTime>` for every timestamp: UTC during SSR, then local time.
+  - Forms should show 422 errors per field. `toApiError()` normalizes any error; form errors
+    should live under the field's key (`cover_image`, `avatar`, `current_password`).
+  - Use Ant Design `message`/`notification` only on the client.
+
+## Commands (PowerShell, in D:\ROR\blog-nuxt; Rails must run on :3000)
+| | |
+| --- | --- |
+| `npm run dev` | Dev server, http://localhost:5173 (`--strictPort`) |
+| `npm run typecheck` | `nuxt typecheck` (vue-tsc) |
+| `npm test` | Vitest (run from PowerShell) |
+| `npm run preview` | `nuxt build` + `wrangler dev --port 5173`: the real Workers runtime; needs `.dev.vars` (copy `.dev.vars.example`); stop `npm run dev` first |
+| `npm run deploy` | build + `wrangler deploy` (documented in step 6) |
+
+Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
+
+## Status
+- [x] 1. Setup: modules, proxy, runtime config, layout and header
+- [x] 2. Article list and detail: SSR, pagination, Markdown, SEO, XSS tests
+- [ ] 3. Auth: login, signup, logout, refresh flow (single-flight + cross-tab lock), `$api`
+      401→refresh→retry, header user menu (My profile, Public profile, Change password,
+      Logout), middleware `auth` / `guest`, safe `?redirect=` (relative paths only)
+- [ ] 4. Article create/edit/delete with the Markdown editor (decision 7) and cover image upload
+      (local preview, client-side type/size check, remove/undo; send with the form)
+- [ ] 5. Comments (plain text, display name, public/private, author can delete), public profile
+      page (SSR + SEO), my profile (username, email, avatar), password change, log out everywhere
+- [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
+      `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
+
+## Gotchas and open issues
+- **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
+  crashed `nuxt build`, so `nitro.minify: false` (the Worker is ~360 KiB gzipped). Stop dev servers
+  before building, and kill leftover `wrangler`/`workerd` processes.
+- **Ant Design in dev:** `@ant-design-vue/nuxt` adds `ant-design-vue` to `build.transpile`, which
+  excludes it from Vite pre-bundling (1,200+ requests, the browser fails to hydrate). An inline
+  module in `nuxt.config.ts` keeps it server-only.
+- **Hydration:** Ant Design `a-select` ids differ between SSR and client (`rc_select_TEST_OR_SSR`).
+  Render selects after mount (see the pagination size changer) or inside `<ClientOnly>`.
+- **Router:** active-link matching ignores the query, so pagination links set `aria-current` themselves.
+- **Server middleware:** never throw in server middleware. Error rendering re-enters it and hangs;
+  return a response instead.
+- **Workers runtime:** env vars exist only per request (`useRuntimeConfig(event)`). Nitro adds the
+  `no_nodejs_compat_v2` flag. `wrangler deploy` replaces dashboard vars unless `keep_vars`.
+- **Origin:** open `http://localhost:5173`, not `127.0.0.1`, or login gets 403.
+- **Vitest:** fails from Git Bash (lowercase `d:` drive loads two copies of Vitest); run it from PowerShell.
+- **npm install scripts** (esbuild, workerd, core-js) are blocked by npm and are not needed.
+- **Linkify:** markdown-it 15 links `https://…` and emails, not bare `www.` hosts (kept on purpose).
+- **Bundle size:** sanitize-html bundles postcss (~60 KB, never called) into the article chunk.
+  It could be stubbed in the client build.
+- **Not verified:** highlighted code rendered inside workerd (no Markdown article exists yet).
+  Check it after step 4.
+- **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
+  outside the project, against `npm run dev` (Vue logs mismatches there).
+
+## Rails files per remaining step (`D:\ROR\blog`, read only)
+- **3:**
+  - `app/controllers/api/v1/sessions_controller.rb`, `registrations_controller.rb`
+  - `app/controllers/concerns/refresh_token_cookie.rb`, `app/controllers/application_controller.rb`
+  - `app/models/access_token.rb`, `refresh_token.rb`, `app/serializers/user_serializer.rb`
+  - `config/initializers/auth.rb`
+- **4:**
+  - `app/controllers/api/v1/articles_controller.rb`, `app/serializers/article_serializer.rb`, `image_urls.rb`
+  - `app/models/article.rb`, `app/models/concerns/image_attachment.rb`, `visible.rb`
+- **5:**
+  - `app/controllers/api/v1/comments_controller.rb`, `profiles_controller.rb`, `passwords_controller.rb`, `users_controller.rb`
+  - `app/serializers/comment_serializer.rb`, `user_serializer.rb`
+  - `app/models/comment.rb`, `user.rb`, `app/controllers/concerns/paginatable.rb`
+- **6:** `config/initializers/auth.rb` (`APP_ORIGIN`), `config/environments/production.rb`, `README.md` (production sections)
