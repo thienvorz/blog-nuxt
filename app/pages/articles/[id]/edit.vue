@@ -10,15 +10,18 @@ import type { Article } from '~/types'
 //
 // The article is loaded on the client only, once the user is known: the
 // server renders as a guest, and a private article would be a 404 there.
+// The URL is /articles/<path_param>/edit; only the leading id counts. No
+// redirect to the current slug here: the page is noindex and behind login.
 definePageMeta({
   middleware: 'auth',
-  validate: (route) => /^\d+$/.test(String(route.params.id)),
+  validate: (route) => articleIdFromParam(route.params.id) !== null,
 })
 
 const route = useRoute()
 const auth = useAuthStore()
 const { $api } = useNuxtApp()
-const id = computed(() => Number(route.params.id))
+// validate guarantees a valid id. API calls always use it, never the slug.
+const id = computed(() => articleIdFromParam(route.params.id) ?? 0)
 
 usePageSeo(() => ({ title: 'Edit article', path: `/articles/${id.value}/edit`, noindex: true }))
 

@@ -5,16 +5,33 @@ import { message } from 'ant-design-vue'
 import type { Article, Comment } from '~/types'
 
 // One article, server-rendered with SEO tags: GET /api/v1/articles/:id
-// Only numeric ids match; /articles/abc is the 404 page.
+// The URL is /articles/<path_param> ("4-nuxt-and-vuejs"). A param without a
+// valid leading id (/articles/abc, /articles/05) is the 404 page, with no
+// API call.
 definePageMeta({
-  validate: (route) => /^\d+$/.test(String(route.params.id)),
+  validate: (route) => articleIdFromParam(route.params.id) !== null,
+  // One page instance per article: the redirect below (/articles/4 →
+  // /articles/4-slug) keeps the page, so the article isn't fetched again.
+  key: (route) => `article-${articleIdFromParam(route.params.id)}`,
 })
 
 const route = useRoute()
 const auth = useAuthStore()
-const id = computed(() => Number(route.params.id))
+// validate guarantees a valid id. API calls always use it, never the slug.
+const id = computed(() => articleIdFromParam(route.params.id) ?? 0)
 
 const { data: article, error, status, refresh } = await useApiFetch<Article>(() => `/articles/${id.value}`)
+
+// One URL per article: old /articles/4 links and stale slugs (the title
+// changed) go to /articles/<path_param>, a 301 during SSR, with the query and
+// hash kept. Only once the article has loaded (never for a 404/503), and
+// again after a client refetch (a private article that 404'd during SSR).
+async function toCanonicalUrl() {
+  const target = articleRedirectPath(route.params.id, article.value, route.query, route.hash)
+  if (target) await navigateTo(target, { redirectCode: 301, replace: true })
+}
+await toCanonicalUrl()
+watch([article, () => route.params.id], toCanonicalUrl)
 
 const notFound = computed(() => error.value?.statusCode === 404)
 // Rails didn't answer (Render waking up): the retrying panel, not an error.
@@ -73,7 +90,7 @@ usePageSeo(() => {
   return {
     title: a.title,
     description: markdownExcerpt(a.body) || `An article by ${a.author.username} on DevBlog.`,
-    path: `/articles/${a.id}`,
+    path: articlePath(a),
     image: a.cover_image?.detail,
     imageAlt: `Cover image for ${a.title}`,
     type: 'article',
@@ -148,7 +165,7 @@ function goBack() {
       </template>
 
       <template v-if="canModify" #extra>
-        <LinkButton :to="`/articles/${article.id}/edit`">
+        <LinkButton :to="`${articlePath(article)}/edit`">
           <template #icon><EditOutlined /></template>
           Edit
         </LinkButton>
@@ -201,7 +218,7 @@ function goBack() {
 
     <div class="article-stats">
       <LikeButton :article="article" size="middle" />
-      <CommentCount :count="article.comments_count" :to="`/articles/${article.id}#comments`" />
+      <CommentCount :count="article.comments_count" :to="`${articlePath(article)}#comments`" />
     </div>
 
     <ArticleComments
