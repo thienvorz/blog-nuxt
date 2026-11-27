@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–6, search and likes done (branch `port-blog-ui`). **Deployed** to
+Steps 1–6, search, likes and slug URLs done (slugs: branch `feature/article-slugs`). **Deployed** to
 https://blog-nuxt.thienvovinpro123.workers.dev, Rails on Render: see `DEPLOY.md`. New features are built from
 scratch against the API. If the API needs a change: stop and write a separate prompt.
 
@@ -50,7 +50,7 @@ for guests, so it is `false` in everything SSR renders; the frontend takes the l
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
 
-**Slugs** (Rails README "Article slugs and URLs"; frontend work: "To do: slugs in article URLs" below):
+**Slugs** (Rails README "Article slugs and URLs"; frontend: "Slugs in article URLs" under "What's built"):
 - `slug` comes from the title: accents removed (`đ` → `d`), lowercase `[a-z0-9-]`, ≤ 80 characters, `bai-viet` when
   the title has nothing usable. Rails sets it on create and **whenever the title changes**. It is not unique and
   never sent by clients.
@@ -129,49 +129,6 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
    canonical and Open Graph tags. Absolute URLs come only from `NUXT_PUBLIC_SITE_URL`: required
    in production (every request answers 500 without it), request origin in dev only.
 
-## To do: slugs in article URLs
-
-Rails is ready: branch `feature/article-slugs` in `D:\ROR\blog`. It deploys in two pushes and must be **live
-before this ships**. Check:
-`curl.exe -s "https://blog-api-gdvw.onrender.com/api/v1/articles?per_page=1"` shows `path_param`.
-Page URLs become `/articles/5-hoc-rails-co-ban`. Old `/articles/5` links (shared, indexed) must keep working.
-
-1. **Types:** add `slug: string` and `path_param: string` to Article and ListItem (`app/types/`).
-2. **Parse the route param**: one helper in `app/utils/`, the same regex as Rails, `/^([1-9][0-9]{0,18})(?:-|$)/`
-   → the numeric id or null.
-   - Today `pages/articles/[id]/index.vue` and `[id]/edit.vue` validate with `/^\d+$/`, so `5-slug` is a 404 there.
-     Replace that `validate` with the helper (no match → 404 without an API call).
-   - `/articles/new` still never matches.
-3. **API calls keep the numeric id**: `/articles/${id}`, likes, comments, PATCH, DELETE. The `useFetch` key then stays
-   the same across the redirect below, so the article isn't fetched twice.
-4. **Redirect to the canonical URL** on the detail page:
-   - Once the article has loaded and `route.params.id !== article.path_param`:
-     `` navigateTo({ path: `/articles/${path_param}`, query: route.query, hash: route.hash }, { redirectCode: 301, replace: true }) ``.
-     It runs both in SSR (a real 301) and on the client.
-   - Covers old `/articles/5` links and renamed titles. Browsers keep `#comments` across a 301 that has no fragment.
-   - Only on success: never redirect for a 404/503.
-   - Also redirect after the client-side refetch of a private article that 404'd during SSR (decision 1).
-   - Put the decision in a pure function (e.g. `articleRedirectPath(param, article)`) and test it.
-5. **Links use `path_param`**:
-   - `ArticleCard` (`articlePath`)
-   - `CommentCount` (`/articles/${path_param}#comments`, list and detail)
-   - `HeaderSearch` (`navigateTo` on pick, and any option hrefs)
-   - `ArticleForm` `cancelTo`
-   - after create (`new.vue`) and after an edit (`edit.vue`: the title may have changed, so use the **response's**
-     `path_param`)
-   - the detail page's Edit button and edit.vue's "Back to the article"
-6. **Edit page:** `/articles/${path_param}/edit`. Parse the id with the same helper. No redirect is needed there: it
-   is `noindex` and behind login.
-7. **SEO:** `usePageSeo` `path` (canonical, `og:url`) = `/articles/${path_param}` on the detail page, also for the
-   404/503 states where only the param is known (keep today's behaviour there).
-8. **Never compute slugs in the frontend**: always take `path_param` from the API. Slugs are generated on the server
-   only, so Vietnamese handling stays in one place.
-9. **Tests (Vitest):**
-   - The parser: `5`, `5-x`, `5-` → 5; `abc`, `0`, `0-x`, `05`, `5abc`, `-5`, 20 digits → null.
-   - The redirect decision: same param → none; `5` / a stale slug → `path_param`; query and hash kept.
-   - Then in headless Edge: old `/articles/5` → 301 → slug URL; rename a title → the old URL redirects; no
-     hydration warnings.
-
 ## What's built
 ```
 app/
@@ -181,8 +138,8 @@ app/
   pages/index.vue         301 → /articles
   pages/articles/index.vue  SSR list and search results (?q=), URL pagination, crawlable page links,
                             own search input (debounced router.replace)
-  pages/articles/[id]/index.vue  SSR detail, Markdown, SEO, 404/502 status; Edit + Delete
-                            (Popconfirm) for the author only
+  pages/articles/[id]/index.vue  SSR detail at /articles/<path_param>, Markdown, SEO, 404/503 status,
+                            301 to the current path_param; Edit + Delete (Popconfirm) for the author only
   pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
                             client once logged in, 404 / 403 (not the author) panels
   pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
@@ -213,7 +170,7 @@ app/
                profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-likes (createArticleLikes,
-               watchLikedState)
+               watchLikedState), article-path (articleIdFromParam, articlePath, articleRedirectPath)
 server/utils/rails-proxy.ts        proxyToRails(): the proxy in plain fetch (+ utils/rails-target.ts)
 server/worker-entry.ts             production Worker entry: assets, then the proxy (streams), then Nitro
 server/middleware/rails-proxy.ts   the same proxy for `npm run dev` and SSR's in-process calls
@@ -311,7 +268,7 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     overlapping/adjacent matches are merged. Titles and excerpts in the dropdown and the results list.
 - **Likes and counts:**
   - Counts are server-rendered: `LikeButton` (heart + count) and `CommentCount` (links to
-    `/articles/:id#comments`) in the footer of `ArticleCard` (list, search results,
+    `/articles/<path_param>#comments`) in the footer of `ArticleCard` (list, search results,
     profile) and under the article card on the detail page. The header dropdown shows both counts as
     plain text (no button: a click there picks the suggestion).
   - Liked state: `utils/article-likes.ts` (plain Vue, tested), one instance per app in
@@ -332,6 +289,26 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     article is fetched again with a different `likes_count`, the fresh value wins.
   - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted`; the page
     adds/removes 1 only for public comments (new comments are always public), never below 0.
+- **Slugs in article URLs** (`utils/article-path.ts`, tested):
+  - Article pages are `/articles/<path_param>` (`/articles/4-nuxt-and-vuejs`), edit pages `/articles/<path_param>/edit`.
+    Every link goes through `articlePath(article)`: ArticleCard (title and `#comments`), the detail page's comment
+    count and Edit button, the header search pick, the form's Cancel, after create, after an edit (the **response's**
+    `path_param`: the title may have changed), edit's "Back to the article". The frontend never builds a slug.
+  - `articleIdFromParam` = Rails' `PARAM_FORMAT` (`/^([1-9][0-9]{0,18})(?:-|$)/`) **plus `Number.isSafeInteger`**:
+    an id above 2^53 − 1 would round to another article (and then redirect there), so it is refused. Decision: JSON
+    ids are numbers everywhere in the frontend, so the route doesn't keep the id as a string either. `validate` on
+    the detail and edit pages uses it: no match (`abc`, `05`, `0-x`, `4abc`, `9007199254740992`) is a 404
+    without an API call. API calls (show, like, comments, PATCH, DELETE) always use the numeric id.
+  - Detail page: once the article has loaded and the param isn't `path_param` (old `/articles/4` links, a stale slug
+    after a rename), `navigateTo(articleRedirectPath(...), { redirectCode: 301, replace: true })`, query and hash
+    kept. Runs once after the SSR fetch (a real 301, relative `Location`) and in a watch on the article and the
+    param (client navigation, the client refetch of a private article that 404'd during SSR, ServerWaking's
+    retry). Never for a 404/503 (no article, no redirect). Browsers keep `#comments` across the SSR 301.
+  - The detail page's `definePageMeta` `key` is the numeric id. NuxtPage's default key is the interpolated path, so
+    the redirect would remount the page and `useFetch` would fetch the article again; with the id key the page
+    stays and the redirect costs no request. Different articles still get their own instance.
+  - The edit page parses the id the same way but never redirects (noindex, behind login).
+  - SEO: canonical and `og:url` = `/articles/<path_param>`; the 404/503 states keep `/articles/<id>` (noindex).
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -441,8 +418,18 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       cold start answered with Render's loading page (→ 503 panel). **Not checked live:** content features on the
       production data (the database was empty; see the DEPLOY.md smoke test), the cron firing in production.
 
-- [ ] Slugs in article URLs: Rails side done (`slug`, `path_param`, `:id` accepts `5-slug`), frontend work listed
-      in "To do: slugs in article URLs".
+- [x] Slugs in article URLs (branch `feature/article-slugs`; Rails side live on Render): `/articles/<path_param>`,
+      301 from old links and stale slugs, links, canonical (see "Slugs in article URLs" above). Checked: typecheck,
+      Vitest (parser incl. the safe-integer limit, redirect decision with query/hash); curl against `npm run dev`
+      **and** the production build in workerd (`npm run preview`) with local Rails: `/articles/<id>` and a stale
+      slug + query → 301 with the right `Location`, `abc`/`05`/`0-x`/`4abc`/2^53/missing id → 404, slug URL → 200
+      with canonical and `og:url`, list/search/profile cards link by `path_param`; the Rails log shows no API call
+      for an invalid param. Headless Edge (30 checks) against both, no hydration warnings: old link → slug URL with
+      `#comments`, client push of an old link → one GET and one history entry, stale slug on the same page → no
+      fetch, card click, header search pick, create → `…-slug-test-da-nang`, Edit / Cancel, rename → new URL and
+      the old one 301s, bob's 403 "Back to the article", private article: SSR 404 then client refetch → redirect
+      with `#comments` (scrolled there), guest still 404. **Not checked:** on production (not pushed yet),
+      Safari/Firefox.
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
@@ -496,7 +483,13 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
   If Rails tokenizes some text differently (e.g. `node.js`, `C++`), a result can show no mark or a
   different one; the result itself is still right.
 - **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
-  outside the project, against `npm run dev` (Vue logs mismatches there).
+  outside the project, against `npm run dev` (Vue logs mismatches there). Wait for
+  `#__nuxt.__vue_app__.$nuxt.isHydrating === false`, not `networkidle` (never reached under `npm run dev`).
+- **Expected console noise on 404 pages:** a page that fails `validate` (`/articles/abc`) logs `[NUXT_E1005]`
+  (also on the live site before slugs), and an SSR 404 opened with `#comments` logs vue-router's
+  `R0042 Couldn't find element "#comments"` before the client refetch. Both are harmless.
+- **Article page key:** `pages/articles/[id]/index.vue` sets `definePageMeta({ key })` to the numeric id. Removing it
+  makes every slug redirect refetch the article (see "Slugs in article URLs").
 
 ## Rails files per step (`D:\ROR\blog`, read only; for reference)
 - **3:**
