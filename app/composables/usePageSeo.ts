@@ -1,13 +1,13 @@
 // <title>, meta description, canonical URL and Open Graph / Twitter tags for
 // a page, server-rendered. Pass a getter so the tags follow the page's data:
-//   usePageSeo(() => ({ title: article.value.title, path: `/articles/${id}`, ... }))
+//   usePageSeo(() => ({ title: article.value.title, path: articlePath(article.value), ... }))
 //
 // Absolute URLs are built from NUXT_PUBLIC_SITE_URL (useSiteUrl), never from
 // the request's Host header.
 export interface PageSeo {
   title: string
   description?: string
-  // Path of the canonical URL, e.g. "/articles/8" or "/articles?page=2".
+  // Path of the canonical URL, e.g. "/articles/8-hoc-rails" or "/articles?page=2".
   path: string
   // A relative image URL (e.g. a cover image variant) or an absolute one.
   image?: string | null

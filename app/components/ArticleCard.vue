@@ -27,7 +27,7 @@ const props = withDefaults(
 
 const themeVars = useThemeVars()
 
-const articlePath = computed(() => `/articles/${props.article.id}`)
+const href = computed(() => articlePath(props.article))
 const headingTag = computed(() => `h${props.headingLevel}`)
 
 // If an image variant cannot be served (e.g. libvips is missing on the API),
@@ -56,7 +56,7 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
       </div>
 
       <component :is="headingTag" class="card-title">
-        <NuxtLink :to="articlePath" class="card-link"><HighlightText :text="article.title" :query="highlight" /></NuxtLink>
+        <NuxtLink :to="href" class="card-link"><HighlightText :text="article.title" :query="highlight" /></NuxtLink>
       </component>
 
       <!-- Plain text from the API (Markdown already stripped): never v-html. -->
@@ -65,7 +65,7 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
       <!-- Server-rendered counts; the heart's liked state comes later (useLikedState on the page). -->
       <div class="card-footer">
         <LikeButton :article="article" class="card-raised" />
-        <CommentCount :count="article.comments_count" :to="`${articlePath}#comments`" class="card-raised" />
+        <CommentCount :count="article.comments_count" :to="`${href}#comments`" class="card-raised" />
         <!-- Lists only include private articles for their author. -->
         <a-tag v-if="article.status === 'private'" color="orange" class="card-tag">
           <template #icon><LockOutlined /></template>

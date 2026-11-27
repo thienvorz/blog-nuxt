@@ -80,7 +80,7 @@ function onSelect(value: unknown) {
   if (!article) return
   autoComplete.value?.blur()
   text.value = ''
-  navigateTo(`/articles/${article.id}`)
+  navigateTo(articlePath(article))
 }
 
 function onKeydown(event: KeyboardEvent) {

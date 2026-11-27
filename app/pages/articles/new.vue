@@ -14,7 +14,7 @@ const auth = useAuthStore()
 
 async function onSaved(article: Article) {
   message.success('Article created.')
-  await navigateTo(`/articles/${article.id}`, { replace: true })
+  await navigateTo(articlePath(article), { replace: true })
 }
 </script>
 

@@ -122,7 +122,7 @@ function onBeforeUnload(event: BeforeUnloadEvent) {
 onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
 onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload))
 
-const cancelTo = computed(() => (props.article ? `/articles/${props.article.id}` : '/articles'))
+const cancelTo = computed(() => (props.article ? articlePath(props.article) : '/articles'))
 </script>
 
 <template>

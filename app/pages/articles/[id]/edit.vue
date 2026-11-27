@@ -57,7 +57,7 @@ const forbidden = computed(() => article.value !== null && !auth.isAuthor(articl
 
 async function onSaved(saved: Article) {
   message.success('Changes saved.')
-  await navigateTo(`/articles/${saved.id}`, { replace: true })
+  await navigateTo(articlePath(saved), { replace: true })
 }
 </script>
 
@@ -86,7 +86,7 @@ async function onSaved(saved: Article) {
     sub-title="Only its author can edit it."
   >
     <template #extra>
-      <LinkButton :to="`/articles/${article.id}`" type="primary">Back to the article</LinkButton>
+      <LinkButton :to="articlePath(article)" type="primary">Back to the article</LinkButton>
     </template>
   </a-result>
 
