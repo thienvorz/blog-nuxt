@@ -313,7 +313,7 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
 | `npm run typecheck` | `nuxt typecheck` (vue-tsc) |
 | `npm test` | Vitest (run from PowerShell) |
 | `npm run preview` | `nuxt build` + `wrangler dev --port 5173`: the real Workers runtime; needs `.dev.vars` (copy `.dev.vars.example`); stop `npm run dev` first |
-| `npm run deploy` | build + `wrangler deploy` to production (DEPLOY.md: vars, Render, cron, rollback, logs) |
+| `npm run deploy` | build + `wrangler deploy` by hand. Normally a push to `master` deploys (Workers Builds, DEPLOY.md) |
 
 Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 

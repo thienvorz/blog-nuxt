@@ -155,7 +155,41 @@ Open http://localhost:5173 (not 127.0.0.1). Requires `http://localhost:5173` in 
 above). `NUXT_PUBLIC_SITE_URL` comes from `.dev.vars` (`http://localhost:5173`). The browser accepts Rails'
 `Secure` cookie on `http://localhost`. Production has no demo accounts: sign up, or use a test account.
 
+## Automatic deploys (Workers Builds)
+
+**Every push to `master` on GitHub deploys to production.** Cloudflare's Git integration (Workers Builds)
+clones the repo, installs dependencies (from `package-lock.json`, Node from `.node-version`), runs the build
+command and then the deploy command. If the typecheck, a test or the build fails, nothing is deployed and the
+live version stays. Pushes to other branches build nothing.
+
+Workflow: work on a branch, merge into `master`, `git push`. Watch the build in the dashboard: Workers & Pages →
+blog-nuxt → **Deployments** (build logs are kept 90 days).
+
+Settings (dashboard → Workers & Pages → blog-nuxt → Settings → **Builds**):
+
+| Setting | Value |
+| --- | --- |
+| Git repository | the GitHub repo of this project |
+| Production branch (Branch control) | `master` |
+| Enable Preview Builds (Branch control) | **off** |
+| Build command | `npm run typecheck && npm test && npm run build` |
+| Deploy command | `npx wrangler deploy` (the default; uses the Wrangler version from `package.json`) |
+| Root directory | empty (repo root) |
+| Build variables and secrets | none |
+| API token | the one Cloudflare creates when connecting |
+
+- The Worker name in the dashboard must equal `name` in `wrangler.jsonc` (`blog-nuxt`), or the build fails.
+- Runtime vars and the cron still come from `wrangler.jsonc` (applied by `wrangler deploy`); build variables
+  are not visible at runtime. Don't add runtime vars in the dashboard: the next deploy removes them.
+- Preview builds are off on purpose: a preview URL is another origin, which Rails refuses for login
+  (`APP_ORIGIN`), and every branch push would spend build minutes.
+- Free plan: 3,000 build minutes per month, one build at a time, 20-minute timeout, 8 GB memory.
+- No path filters: a push that only changes docs also builds and deploys (harmless, it's the same code).
+
 ## Redeploying
+
+Normally: push to `master` (above). By hand, from your machine (deploys your **working copy**, which may differ
+from `master`; the next push to `master` replaces it):
 
 ```powershell
 npm test; npm run typecheck
@@ -177,8 +211,8 @@ npx wrangler rollback <version-id> --name blog-nuxt -m "why"
 
 `wrangler rollback` without an ID goes back to the previous version (it asks for confirmation). A version
 includes its code and vars, so a rollback also restores the vars it was deployed with. Dashboard alternative:
-Workers & Pages → blog-nuxt → Deployments → the version's menu → Rollback. The next `npm run deploy` makes the
-current code live again.
+Workers & Pages → blog-nuxt → Deployments → the version's menu → Rollback. The next push to `master` (or
+`npm run deploy`) makes the current code live again, so fix or revert the bad commit on `master` too.
 
 ## Logs
 

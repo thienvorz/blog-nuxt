@@ -36,7 +36,7 @@ Rails runs on `localhost:3000` (the user starts it). The dev server must run on 
 | `npm run typecheck` | `nuxt typecheck` |
 | `npm test` | Vitest. Run it from PowerShell: from Git Bash the lowercase `d:` drive breaks it |
 | `npm run preview` | Production build in the local Workers runtime (`wrangler dev --port 5173`, vars from `.dev.vars`) |
-| `npm run deploy` | Build and `wrangler deploy` to production (see `DEPLOY.md`) |
+| `npm run deploy` | Build and `wrangler deploy` by hand. A push to `master` on GitHub deploys automatically (Workers Builds, see `DEPLOY.md`) |
 
 Run `npm run typecheck` and `npm test` after every change. The machine is low on memory:
 stop dev servers before `npm run build` / `npm run preview`.
