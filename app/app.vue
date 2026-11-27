@@ -11,9 +11,12 @@ useHead({
   <!-- AExtractStyle (from @ant-design-vue/nuxt, antd.extractStyle) collects
        Ant Design's CSS-in-JS styles during SSR and inlines them in <head>. -->
   <AExtractStyle>
-    <NuxtRouteAnnouncer />
-    <NuxtLayout>
-      <NuxtPage />
-    </NuxtLayout>
+    <!-- The theme (utils/theme.ts) for Ant Design and for useThemeVars(). -->
+    <a-config-provider :theme="appTheme">
+      <NuxtRouteAnnouncer />
+      <NuxtLayout>
+        <NuxtPage />
+      </NuxtLayout>
+    </a-config-provider>
   </AExtractStyle>
 </template>

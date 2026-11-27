@@ -79,6 +79,11 @@ watch(
 )
 
 const articles = computed(() => data.value?.articles ?? [])
+// Skeletons for another page or search, dimmed cards for the refetch on login/logout.
+const listLoading = useListLoading(
+  () => status.value === 'pending',
+  () => JSON.stringify([page.value, perPage.value, searchQuery.value]),
+)
 
 // The hearts: one GET /me/likes per page once the list has loaded (again
 // after pagination, a new search, or the refetch on login/logout).
@@ -167,17 +172,14 @@ usePageSeo(() => {
     <LinkButton :to="clearLocation">Show all articles</LinkButton>
   </a-empty>
 
-  <a-list
+  <ArticleCardList
     v-else
-    item-layout="vertical"
-    :loading="status === 'pending'"
-    :data-source="articles"
-    :locale="{ emptyText: loadError ? 'Articles could not be loaded' : 'No articles yet' }"
-  >
-    <template #renderItem="{ item }">
-      <ArticleListItem :key="item.id" :article="item" :highlight="searchQuery" />
-    </template>
-  </a-list>
+    :articles="articles"
+    :loading="listLoading.replacing.value"
+    :stale="listLoading.refreshing.value"
+    :highlight="searchQuery"
+    :empty-text="loadError ? 'Articles could not be loaded' : 'No articles yet'"
+  />
 
   <UrlPagination :page="page" :per-page="perPage" :total="totalCount" :query="paginationQuery" noun="articles" />
 </template>

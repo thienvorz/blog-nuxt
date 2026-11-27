@@ -41,6 +41,11 @@ watch(data, normalizeUrl)
 
 const user = computed(() => data.value?.user ?? null)
 const articles = computed(() => data.value?.articles ?? [])
+// Skeletons for another page, dimmed cards for a refetch of the same one.
+const listLoading = useListLoading(
+  () => status.value === 'pending',
+  () => JSON.stringify([username.value, page.value, perPage.value]),
+)
 
 // The hearts: one GET /me/likes per page of articles.
 useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
@@ -102,16 +107,14 @@ usePageSeo(() => {
     </a-card>
 
     <a-typography-title :level="3">Articles</a-typography-title>
-    <a-list
-      item-layout="vertical"
-      :loading="status === 'pending'"
-      :data-source="articles"
-      :locale="{ emptyText: `${user.username} has no public articles yet.` }"
-    >
-      <template #renderItem="{ item }">
-        <ArticleListItem :key="item.id" :article="item" hide-author />
-      </template>
-    </a-list>
+    <ArticleCardList
+      :articles="articles"
+      :loading="listLoading.replacing.value"
+      :stale="listLoading.refreshing.value"
+      :empty-text="`${user.username} has no public articles yet.`"
+      :heading-level="4"
+      hide-author
+    />
 
     <UrlPagination :page="page" :per-page="perPage" :total="totalCount" noun="articles" />
   </template>

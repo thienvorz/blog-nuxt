@@ -119,7 +119,7 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
 ## What's built
 ```
 app/
-  app.vue                 titleTemplate "%s · DevBlog", <AExtractStyle> wrapper
+  app.vue                 titleTemplate "%s · DevBlog", <AExtractStyle> + <a-config-provider :theme="appTheme">
   error.vue               404/error page (own AExtractStyle + default layout)
   layouts/default.vue     a-layout, AppHeader, content max-width 960px, padding 24px 16px
   pages/index.vue         301 → /articles
@@ -136,9 +136,10 @@ app/
   pages/users/[username].vue  SSR public profile + SEO, 404, 301 to the real username case
   components/  AppHeader (search, guest buttons / avatar menu: New article, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
-               ArticleListItem, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
+               ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus, useSearchSuggestions, useLikedState,
+               useThemeVars, useNow, useListLoading,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
@@ -152,7 +153,7 @@ app/
                article-form (validators = Article model, image check, FormData builder),
                markdown-editor (toolbar edits), pagination (pageParams, pageQuery,
                lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
-               profileFormData), format (formatDate, formatMonth), search (normalizeSearchQuery,
+               profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-likes (createArticleLikes,
                watchLikedState)
@@ -243,7 +244,7 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
     overlapping/adjacent matches are merged. Titles and excerpts in the dropdown and the results list.
 - **Likes and counts:**
   - Counts are server-rendered: `LikeButton` (heart + count) and `CommentCount` (links to
-    `/articles/:id#comments`) in the `actions` row of `ArticleListItem` (list, search results,
+    `/articles/:id#comments`) in the footer of `ArticleCard` (list, search results,
     profile) and under the article card on the detail page. The header dropdown shows both counts as
     plain text (no button: a click there picks the suggestion).
   - Liked state: `utils/article-likes.ts` (plain Vue, tested), one instance per app in
@@ -271,6 +272,26 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
   - Forms should show 422 errors per field. `toApiError()` normalizes any error; form errors
     should live under the field's key (`cover_image`, `avatar`, `current_password`).
   - Use Ant Design `message`/`notification` only on the client.
+  - **Theme:** `utils/theme.ts` (`appTheme`) is the one place for colors, radius and spacing, applied by
+    `<a-config-provider>` in app.vue and error.vue. Our own components bind `useThemeVars()` (Ant Design
+    tokens from `theme.useToken()` as `--token-*` CSS custom properties) on their root and use
+    `var(--token-…)` instead of fixed values (ArticleCard, ArticleCardList, LikeButton, CommentCount,
+    HighlightText). Tokens are the same on server and client.
+  - **Article cards** (`ArticleCardList` → `ArticleCard`, on the list, search results and profile): white
+    surface, text left and a 200×112 16:9 thumbnail right (none = full-width text; < 768px thumbnail on
+    top), meta row (avatar + username link, relative time), title clamped to 2 lines, excerpt to 3 (2 on
+    mobile), footer with heart, comment count and a "Private" tag. The whole card opens the article
+    without nested links: the title link's `::after` covers the card, and the author link, the time
+    tooltip, the heart and the comment link sit above it (`.card-raised`, z-index 1); keyboard focus on
+    the title draws the ring around the card. A cover that fails to load (also before hydration) is
+    dropped. Title heading level is a prop (h3 on /articles, h4 on profiles).
+  - **List loading** (`useListLoading`): a *different* list (page, search, profile page) shows skeleton
+    cards, since Nuxt keeps the previous key's data meanwhile; a refetch of the *same* list (login/logout)
+    keeps the cards dimmed, so logged-in visitors get no skeleton flash after hydration.
+  - **Relative times** (`<RelativeTime>`, "2 hours ago" + full local date in a tooltip): `formatRelative`
+    uses elapsed time and a fixed `en` locale (no timezone); `useNow()` puts the server's `Date.now()` in
+    the payload (`useState`), so hydration renders the same text, then switches to the browser clock and
+    ticks every minute (one timer). `<LocalTime>` stays for absolute dates (detail page, comments).
 
 ## Commands (PowerShell, in D:\ROR\blog-nuxt; Rails must run on :3000)
 | | |
@@ -333,6 +354,13 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       pagination / refetch / logout, stale page response dropped, click during load kept, 100-id cap,
       retry after a failed load). **Not checked yet:** in a browser against real Rails (hydration
       warnings, the login redirect, the dropdown layout), `npm run preview` (workerd).
+- [x] Article card restyle: ArticleCard / ArticleCardList on list, search and profile (see "UI conventions"),
+      theme tokens, relative times, skeletons. Checked: typecheck, Vitest (formatRelative), headless Edge
+      against `npm run dev` + real Rails: no hydration warnings as guest and as alice (also after a reload),
+      card click → article, author click → profile, guest heart → /login, liked state restored after reload,
+      Private tag, search marks, keyboard focus ring, skeletons at 1280 and 390 px, no horizontal overflow at
+      390 px. **Not checked:** `npm run preview` (workerd), Safari/Firefox, a real cover image (demo covers
+      are solid color).
 - [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
       `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
 

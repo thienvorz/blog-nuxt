@@ -12,6 +12,7 @@ import type { LikeTarget } from '~/utils/article-likes'
 //   request runs are ignored.
 const props = withDefaults(defineProps<{ article: LikeTarget; size?: 'small' | 'middle' }>(), { size: 'small' })
 
+const themeVars = useThemeVars()
 const auth = useAuthStore()
 const likes = useLikesStore()
 const route = useRoute()
@@ -42,6 +43,7 @@ async function onClick() {
     type="text"
     :size="size"
     class="like-button"
+    :style="themeVars"
     :class="{ 'like-button-liked': state.liked }"
     :aria-label="label"
     :aria-pressed="state.liked"
@@ -61,11 +63,11 @@ async function onClick() {
   display: inline-flex;
   align-items: center;
   padding-inline: 6px;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--token-color-text-tertiary);
 }
 .like-button-liked,
 .like-button-liked:hover {
-  color: #eb2f96;
+  color: var(--token-color-liked);
 }
 .like-count {
   font-variant-numeric: tabular-nums;

@@ -17,27 +17,29 @@ function backToArticles() {
 <template>
   <!-- error.vue replaces app.vue, so it needs its own AExtractStyle (SSR styles). -->
   <AExtractStyle>
-    <NuxtLayout>
-      <a-result
-        v-if="notFound"
-        status="404"
-        title="Page not found"
-        sub-title="There is nothing at this address."
-      >
-        <template #extra>
-          <a-button type="primary" @click="backToArticles">Back to articles</a-button>
-        </template>
-      </a-result>
-      <a-result
-        v-else
-        status="error"
-        title="Something went wrong"
-        :sub-title="error.statusMessage || error.message"
-      >
-        <template #extra>
-          <a-button type="primary" @click="backToArticles">Back to articles</a-button>
-        </template>
-      </a-result>
-    </NuxtLayout>
+    <a-config-provider :theme="appTheme">
+      <NuxtLayout>
+        <a-result
+          v-if="notFound"
+          status="404"
+          title="Page not found"
+          sub-title="There is nothing at this address."
+        >
+          <template #extra>
+            <a-button type="primary" @click="backToArticles">Back to articles</a-button>
+          </template>
+        </a-result>
+        <a-result
+          v-else
+          status="error"
+          title="Something went wrong"
+          :sub-title="error.statusMessage || error.message"
+        >
+          <template #extra>
+            <a-button type="primary" @click="backToArticles">Back to articles</a-button>
+          </template>
+        </a-result>
+      </NuxtLayout>
+    </a-config-provider>
   </AExtractStyle>
 </template>

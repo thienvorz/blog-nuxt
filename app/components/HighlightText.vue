@@ -6,18 +6,20 @@ const props = defineProps<{
   query?: string
 }>()
 
+const themeVars = useThemeVars()
+
 const segments = computed(() => (props.query ? highlightSegments(props.text, props.query) : [{ text: props.text, match: false }]))
 </script>
 
 <template>
-  <span><template v-for="(segment, index) in segments" :key="index"><mark v-if="segment.match" class="search-mark">{{ segment.text }}</mark><template v-else>{{ segment.text }}</template></template></span>
+  <span><template v-for="(segment, index) in segments" :key="index"><mark v-if="segment.match" class="search-mark" :style="themeVars">{{ segment.text }}</mark><template v-else>{{ segment.text }}</template></template></span>
 </template>
 
 <style scoped>
 .search-mark {
   padding: 0 1px;
   border-radius: 2px;
-  background: #ffe58f; /* Ant Design gold-3 */
+  background: var(--token-color-mark); /* Ant Design gold-3 */
   color: inherit;
 }
 </style>

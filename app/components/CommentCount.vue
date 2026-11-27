@@ -5,11 +5,13 @@ import { MessageOutlined } from '@ant-design/icons-vue'
 // comments: `to` is the article's comments section.
 const props = defineProps<{ count: number; to: string }>()
 
+const themeVars = useThemeVars()
+
 const label = computed(() => `${props.count} ${props.count === 1 ? 'comment' : 'comments'}`)
 </script>
 
 <template>
-  <NuxtLink :to="to" class="comment-count" :aria-label="label" :title="label">
+  <NuxtLink :to="to" class="comment-count" :style="themeVars" :aria-label="label" :title="label">
     <MessageOutlined />
     <span>{{ count }}</span>
   </NuxtLink>
@@ -21,10 +23,10 @@ const label = computed(() => `${props.count} ${props.count === 1 ? 'comment' : '
   align-items: center;
   gap: 6px;
   padding: 0 6px;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--token-color-text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 .comment-count:hover {
-  color: #1677ff;
+  color: var(--token-color-primary);
 }
 </style>
