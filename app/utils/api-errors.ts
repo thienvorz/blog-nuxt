@@ -1,3 +1,5 @@
+import { WAKING_UP_MESSAGE } from '#shared/utils/api-unavailable'
+
 import type { ValidationErrors } from '~/types'
 
 // A normalized view of any failed request ($fetch FetchError, or the error of
@@ -19,6 +21,9 @@ const DEFAULT_MESSAGES: { [status: number]: string } = {
   422: 'Please fix the errors below.',
   500: 'The server had a problem. Please try again later.',
   502: 'The API server is not reachable. Please try again later.',
+  // Render (loading page, timeouts): the API is asleep or starting.
+  503: WAKING_UP_MESSAGE,
+  504: WAKING_UP_MESSAGE,
 }
 
 // "password_confirmation" -> "Password confirmation"

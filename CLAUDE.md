@@ -6,7 +6,8 @@ The browser only talks to this origin: `server/middleware/rails-proxy.ts` forwar
 `/api/**` and `/rails/active_storage/**` to Rails (`NUXT_RAILS_URL`).
 
 **Read `MIGRATION.md` first.** It has the API contract, the architecture decisions,
-what is built, the status of each step and the known gotchas.
+what is built, the status of each step and the known gotchas. **`DEPLOY.md`** covers
+production: vars, Render's `APP_ORIGIN`, the custom Worker entry, cron, rollback and logs.
 
 ## Permanent rules
 - **User content is rendered only through `renderMarkdown` / `MarkdownContent`. Never use
@@ -35,7 +36,7 @@ Rails runs on `localhost:3000` (the user starts it). The dev server must run on 
 | `npm run typecheck` | `nuxt typecheck` |
 | `npm test` | Vitest. Run it from PowerShell: from Git Bash the lowercase `d:` drive breaks it |
 | `npm run preview` | Production build in the local Workers runtime (`wrangler dev --port 5173`, vars from `.dev.vars`) |
-| `npm run deploy` | Build and `wrangler deploy` |
+| `npm run deploy` | Build and `wrangler deploy` to production (see `DEPLOY.md`) |
 
 Run `npm run typecheck` and `npm test` after every change. The machine is low on memory:
 stop dev servers before `npm run build` / `npm run preview`.

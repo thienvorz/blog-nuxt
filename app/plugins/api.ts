@@ -36,6 +36,11 @@ export default defineNuxtPlugin((nuxtApp) => {
   const raw = $fetch.create({
     baseURL: '/api/v1',
     headers: { Accept: 'application/json' },
+    // ofetch retries a failed GET once, also on 502/503/504. Those mean Rails
+    // didn't answer (Render waking up) after the proxy already waited 15 s
+    // (SSR) or 60 s (browser); retrying would double that. The pages show
+    // <ServerWaking>, which retries itself.
+    retryStatusCodes: [408, 409, 425, 429, 500],
   })
 
   const api: ApiFetch = async <T>(request: string, options?: ApiOptions) => {

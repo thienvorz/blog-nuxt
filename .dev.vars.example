@@ -1,6 +1,7 @@
 # Copy to .dev.vars (git-ignored) for `npm run preview`, which runs the
 # production build in the local Workers runtime (wrangler dev on port 5173).
 # `npm run dev` does not need this file: it uses the defaults in nuxt.config.ts.
+# Values here override the "vars" in wrangler.jsonc (the production values).
 
 # Where the Worker forwards /api/** and /rails/active_storage/**.
 NUXT_RAILS_URL=http://localhost:3000

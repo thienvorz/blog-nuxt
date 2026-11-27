@@ -1,4 +1,6 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
+import { fileURLToPath } from 'node:url'
+
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
@@ -58,7 +60,7 @@ export default defineNuxtConfig({
     public: {
       // The site's public origin, e.g. https://blog.example.com, for absolute
       // URLs in canonical and Open Graph tags. NUXT_PUBLIC_SITE_URL. Required
-      // in production builds (server/plugins/require-site-url.ts); development
+      // in production builds (server/middleware/00.require-site-url.ts); development
       // falls back to the request's origin.
       siteUrl: '',
     },
@@ -78,6 +80,15 @@ export default defineNuxtConfig({
     cloudflare: {
       deployConfig: true,
       nodeCompat: true,
+    },
+  },
+
+  // Production builds (cloudflare_module) use our own Worker entry, which
+  // streams /api/** and /rails/active_storage/** to Rails before Nitro and
+  // hands everything else to it. Not in dev: `nuxt dev` has its own entry.
+  $production: {
+    nitro: {
+      entry: fileURLToPath(new URL('./server/worker-entry.ts', import.meta.url)),
     },
   },
 

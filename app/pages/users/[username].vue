@@ -21,7 +21,10 @@ const { data, error, status, refresh } = await useApiFetch<UserProfileResponse>(
 const notFound = computed(() => error.value?.statusCode === 404)
 const loadError = computed(() => (error.value && !notFound.value ? toApiError(error.value).message : null))
 
-if (error.value) useSsrStatus(notFound.value ? 404 : (error.value.statusCode ?? 502))
+// Rails didn't answer (Render waking up): the retrying panel, not an error.
+const unavailable = computed(() => !!error.value && isUnavailableStatus(toApiError(error.value).status))
+// 404, or 503 + Retry-After while the API is waking up.
+if (error.value) useSsrErrorStatus(error.value)
 
 // One URL per profile: /users/ALICE → /users/alice (301 during SSR), and past
 // the last page → the last page.
@@ -84,6 +87,8 @@ usePageSeo(() => {
       <LinkButton to="/articles" type="primary">Back to articles</LinkButton>
     </template>
   </a-result>
+
+  <ServerWaking v-else-if="unavailable" :retrying="status === 'pending'" @retry="refresh()" />
 
   <a-result v-else-if="loadError" status="error" title="Could not load the profile" :sub-title="loadError">
     <template #extra>

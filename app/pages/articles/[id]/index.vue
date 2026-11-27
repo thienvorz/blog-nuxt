@@ -17,11 +17,13 @@ const id = computed(() => Number(route.params.id))
 const { data: article, error, status, refresh } = await useApiFetch<Article>(() => `/articles/${id.value}`)
 
 const notFound = computed(() => error.value?.statusCode === 404)
+// Rails didn't answer (Render waking up): the retrying panel, not an error.
+const unavailable = computed(() => !!error.value && isUnavailableStatus(toApiError(error.value).status))
 const loadError = computed(() => (error.value && !notFound.value ? toApiError(error.value).message : null))
 
 // Real HTTP status for crawlers: 404 for a missing (or someone else's
-// private) article, 502 when the API is down.
-if (error.value) useSsrStatus(notFound.value ? 404 : (error.value.statusCode ?? 502))
+// private) article, 503 + Retry-After while the API is waking up.
+if (error.value) useSsrErrorStatus(error.value)
 
 // The server renders as a guest, so a private article answers 404 there even
 // for its author. Once the client knows the user (and on login/logout), fetch
@@ -130,6 +132,8 @@ function goBack() {
       <LinkButton to="/articles" type="primary">Back to articles</LinkButton>
     </template>
   </a-result>
+
+  <ServerWaking v-else-if="unavailable" :retrying="status === 'pending'" @retry="refresh()" />
 
   <a-result v-else-if="loadError" status="error" title="Could not load the article" :sub-title="loadError">
     <template #extra>

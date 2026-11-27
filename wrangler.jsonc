@@ -15,13 +15,41 @@
 	"observability": {
 		"enabled": true
 	},
-	"upload_source_maps": true
+	"upload_source_maps": true,
 
 	/**
-	 * Environment variables: see DEPLOY.md. NUXT_RAILS_URL and
-	 * NUXT_PUBLIC_SITE_URL are set in the Workers dashboard (or here under
-	 * "vars"; then also set "keep_vars" deliberately, because `wrangler deploy`
-	 * replaces dashboard vars with the ones in this file).
-	 * Locally, `npm run preview` reads them from .dev.vars.
+	 * Optional keep-awake ping (server/plugins/keep-awake.ts): GET /up on the
+	 * Rails API every 14 minutes, so Render's free instance (asleep after 15
+	 * idle minutes) stays up. Uses Render free instance hours: see DEPLOY.md.
+	 * Times are UTC; :56 → :00 is a 4-minute gap, never more than 14.
+	 *
+	 * To turn it off: "crons": [] and deploy. Keep the key: if "triggers" is
+	 * missing, `wrangler deploy` leaves the existing trigger running.
 	 */
+	"triggers": {
+		"crons": ["*/14 * * * *"]
+	},
+
+	/**
+	 * Plain environment variables (not secrets: both are public URLs). Nuxt
+	 * reads them per request as runtime config (NUXT_RAILS_URL → railsUrl,
+	 * NUXT_PUBLIC_SITE_URL → public.siteUrl). See DEPLOY.md.
+	 *
+	 * This file is the only place they are set: `wrangler deploy` replaces
+	 * variables added in the dashboard with these (no "keep_vars"). Secrets
+	 * (`wrangler secret put`) are kept across deploys, but share the same
+	 * names, so never define a name both here and as a secret.
+	 *
+	 * Locally, `npm run preview` (wrangler dev) uses .dev.vars, whose values
+	 * override these.
+	 */
+	"vars": {
+		// The Rails API on Render. The Worker proxies /api/** and
+		// /rails/active_storage/** to it; browsers never call it directly.
+		"NUXT_RAILS_URL": "https://blog-api-gdvw.onrender.com",
+		// This Worker's public origin, for canonical and Open Graph URLs.
+		// "<name>.<account subdomain>.workers.dev": keep in sync with "name".
+		// Every request answers 500 if it is missing or invalid.
+		"NUXT_PUBLIC_SITE_URL": "https://blog-nuxt.thienvovinpro123.workers.dev"
+	}
 }

@@ -25,7 +25,8 @@ const { data, error, status, refresh } = await useApiFetch<ArticlesResponse>('/a
   query: { page, per_page: perPage, q: computed(() => searchQuery.value || undefined) },
 })
 
-if (error.value) useSsrStatus(error.value.statusCode ?? 502)
+// 503 + Retry-After while the API is waking up, else the API's status.
+if (error.value) useSsrErrorStatus(error.value)
 
 // Past the last page (e.g. ?page=99): go to the real last page. During SSR
 // this is an HTTP redirect.
@@ -90,6 +91,8 @@ const listLoading = useListLoading(
 useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
 const totalCount = computed(() => data.value?.meta.total_count ?? 0)
 const loadError = computed(() => (error.value ? toApiError(error.value).message : null))
+// Rails didn't answer (Render waking up): the retrying panel instead of the list.
+const unavailable = computed(() => !!error.value && isUnavailableStatus(toApiError(error.value).status))
 // The results shown are for the query in the URL (not the previous one,
 // which stays visible while the new request runs).
 const resultsCurrent = computed(() => status.value !== 'pending')
@@ -158,7 +161,7 @@ usePageSeo(() => {
     />
   </div>
 
-  <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="list-error">
+  <a-alert v-if="loadError && !unavailable" type="error" show-icon :message="loadError" class="list-error">
     <template #action>
       <a-button size="small" @click="refresh()">Retry</a-button>
     </template>
@@ -171,6 +174,8 @@ usePageSeo(() => {
     </template>
     <LinkButton :to="clearLocation">Show all articles</LinkButton>
   </a-empty>
+
+  <ServerWaking v-else-if="unavailable" :retrying="status === 'pending'" @retry="refresh()" />
 
   <ArticleCardList
     v-else

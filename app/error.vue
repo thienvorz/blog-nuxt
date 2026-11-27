@@ -6,11 +6,19 @@ import type { NuxtError } from '#app'
 const props = defineProps<{ error: NuxtError }>()
 
 const notFound = computed(() => props.error.statusCode === 404)
+// Rails didn't answer (502/503/504): Render is waking up. Pages handle this
+// themselves; this covers errors thrown elsewhere.
+const unavailable = computed(() => isUnavailableStatus(props.error.statusCode))
 
-useHead({ title: notFound.value ? 'Not found' : 'Error' })
+useHead({ title: notFound.value ? 'Not found' : unavailable.value ? 'Waking up' : 'Error' })
 
 function backToArticles() {
   clearError({ redirect: '/articles' })
+}
+
+// Render the same URL again from scratch, now that the API may be awake.
+function reload() {
+  reloadNuxtApp({ force: true })
 }
 </script>
 
@@ -29,6 +37,7 @@ function backToArticles() {
             <a-button type="primary" @click="backToArticles">Back to articles</a-button>
           </template>
         </a-result>
+        <ServerWaking v-else-if="unavailable" @retry="reload" />
         <a-result
           v-else
           status="error"

@@ -1,8 +1,9 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–5, search and likes done (branch `port-blog-ui`). Remaining features are built from scratch
-against the API. If the API needs a change: stop and write a separate prompt.
+Steps 1–6, search and likes done (branch `port-blog-ui`). **Deployed** to
+https://blog-nuxt.thienvovinpro123.workers.dev, Rails on Render: see `DEPLOY.md`. New features are built from
+scratch against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
 
@@ -96,8 +97,9 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
 2. **One API wrapper** (`plugins/api.ts` → `$api`, `useApiFetch`). It adds the Bearer token.
    On a 401 it refreshes once (one in-flight refresh shared by concurrent requests), then
    retries. If the refresh fails: clear auth and redirect to `/login`.
-3. **One origin:** the Nitro proxy forwards `/api/**` and `/rails/active_storage/**` to Rails
-   (`NUXT_RAILS_URL`) with cookies and Set-Cookie, in Node and in Workers.
+3. **One origin:** the proxy forwards `/api/**` and `/rails/active_storage/**` to Rails
+   (`NUXT_RAILS_URL`) with cookies and Set-Cookie, in Node and in Workers. In production the Worker's own
+   entry (`server/worker-entry.ts`) proxies browser requests before Nitro, streaming (DEPLOY.md explains why).
 4. **Ant Design Vue** through `@ant-design-vue/nuxt` (SSR style extraction).
 5. **Markdown:** `renderMarkdown()` is the only HTML source and `<MarkdownContent>` the only `v-html`.
    - markdown-it with `html: false`, `linkify: true`, `breaks: true`, then sanitize-html
@@ -137,8 +139,9 @@ app/
   components/  AppHeader (search, guest buttons / avatar menu: New article, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
-               UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount
-  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus, useSearchSuggestions, useLikedState,
+               UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount,
+               ServerWaking ("waking up" panel with auto-retry)
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useLikedState,
                useThemeVars, useNow, useListLoading,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
@@ -157,15 +160,25 @@ app/
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-likes (createArticleLikes,
                watchLikedState)
-server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
+server/utils/rails-proxy.ts        proxyToRails(): the proxy in plain fetch (+ utils/rails-target.ts)
+server/worker-entry.ts             production Worker entry: assets, then the proxy (streams), then Nitro
+server/middleware/rails-proxy.ts   the same proxy for `npm run dev` and SSR's in-process calls
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
-shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
+server/plugins/keep-awake.ts       cron (cloudflare:scheduled) → GET /up on Rails
+shared/utils/site-url.ts   parseSiteUrl     shared/utils/api-unavailable.ts   isUnavailableStatus, WAKING_UP_MESSAGE
+tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
 ```
 - **Proxy:**
-  - Re-adds `Accept`, which h3 drops. Uses `redirect: 'manual'`.
+  - `proxyToRails()` (fetch, `redirect: 'manual'`, bodies streamed): Host = Rails, `X-Forwarded-Host/-Proto` =
+    frontend (the site URL for SSR calls), Cookie/Origin/Authorization through, every Set-Cookie back without
+    `Domain`, a `Location` on the Rails host made relative. Drops hop-by-hop and Cloudflare `cf-*` headers.
   - Refuses paths that normalize outside the two prefixes (`/api/../x`, `%2e%2e`).
-  - Answers 502 in Rails' error format when Rails is down.
-  - During SSR, `$api` calls the proxy in-process without user cookies.
+  - Errors in Rails' format: 502 Rails unreachable; 504 "waking up" after the timeout (SSR 15 s, browser 60 s,
+    response headers only); 503 "waking up" for an HTML answer (Render's spin-up page), both with `Retry-After: 30`.
+  - During SSR, `$api` calls the proxy in-process without user cookies. `$api` doesn't retry 502/503/504.
+- **Cold starts:** `isUnavailableStatus` (502/503/504) → pages answer 503 + `Retry-After` (`useSsrErrorStatus`)
+  and render `<ServerWaking :retrying @retry>` instead of the error panel: countdown after hydration, 10 s ×
+  12 automatic retries, Retry now. `error.vue` shows it for thrown 502–504 too.
 - **Auth:**
   - The access token is a closure variable inside the auth store, not store state, so it never
     lands in the SSR payload. Read it with `auth.getAccessToken()` (only `$api` needs it).
@@ -184,7 +197,7 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
   - Logout goes to `/`, which redirects to `/articles`.
 - **Data fetching:** `await useApiFetch<T>('/articles', { query: { page } })`.
   - Watch `auth.user?.id`, not the token, to refetch on login or logout.
-  - `useSsrStatus(code)` for real 404/502 statuses.
+  - `useSsrErrorStatus(error)` after a failed main fetch (404, or 503 while Rails wakes); `useSsrStatus(code)` otherwise.
   - `usePageSeo(() => ({ title, description, path, image, type, noindex, article }))`.
 - **Articles (step 4):**
   - `ArticleForm` sends `articleFormData()` (always multipart) with `$api`; 422s go next to
@@ -300,7 +313,7 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
 | `npm run typecheck` | `nuxt typecheck` (vue-tsc) |
 | `npm test` | Vitest (run from PowerShell) |
 | `npm run preview` | `nuxt build` + `wrangler dev --port 5173`: the real Workers runtime; needs `.dev.vars` (copy `.dev.vars.example`); stop `npm run dev` first |
-| `npm run deploy` | build + `wrangler deploy` (documented in step 6) |
+| `npm run deploy` | build + `wrangler deploy` to production (DEPLOY.md: vars, Render, cron, rollback, logs) |
 
 Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 
@@ -361,8 +374,18 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       Private tag, search marks, keyboard focus ring, skeletons at 1280 and 390 px, no horizontal overflow at
       390 px. **Not checked:** `npm run preview` (workerd), Safari/Firefox, a real cover image (demo covers
       are solid color).
-- [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
-      `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
+- [x] 6. Deploy to Cloudflare Workers (2026-11-27; DEPLOY.md): vars in `wrangler.jsonc` (no secrets needed),
+      `APP_ORIGIN` on Render (no host setting: `config.hosts` is off), custom Worker entry that streams the
+      proxy, cold-start handling (timeouts, Render's loading page → 503, ServerWaking panel), optional keep-awake
+      cron. Checked: typecheck, Vitest (proxy headers/cookies/redirects/timeouts against a mock and a real HTTP
+      server); workerd against local Rails (upload, cookies, images) and against a fake hanging Rails (SSR 503 after
+      15 s, browser 504 after 60 s, HTML → 503, cron → /up, panel countdown and auto-retry in headless Edge);
+      **workerd against live Render** in headless Edge: signup, login + reload (Secure host-only cookie rotated),
+      avatar upload, article with cover + code block, like (restored after reload), comment, search
+      suggestions + results, view-source content and OG tags, image headers, delete. **Live:** SSR, canonical/OG
+      on the workers.dev host, API, images, assets, 404s, Origin check, login + reload + logout in Edge; a real
+      cold start answered with Render's loading page (→ 503 panel). **Not checked live:** content features on the
+      production data (the database was empty; see the DEPLOY.md smoke test), the cron firing in production.
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
@@ -377,7 +400,14 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Server middleware:** never throw in server middleware. Error rendering re-enters it and hangs;
   return a response instead.
 - **Workers runtime:** env vars exist only per request (`useRuntimeConfig(event)`). Nitro adds the
-  `no_nodejs_compat_v2` flag. `wrangler deploy` replaces dashboard vars unless `keep_vars`.
+  `no_nodejs_compat_v2` flag. `wrangler deploy` replaces dashboard vars (no `keep_vars`): vars live in
+  `wrangler.jsonc` only. Nitro 2 buffers request and response bodies on Workers, hence `server/worker-entry.ts`
+  (it imports Nitro's internal `createHandler`: check it when upgrading nitropack).
+- **Render free instance:** while spinning up it answers at once with an HTML loading page (not a held request);
+  the proxy maps any `text/html` answer to 503. Render's edge cache (`x-cache: hit`) keeps serving
+  `public, immutable` images after Rails purged them. `APP_ORIGIN` changes need "Save and deploy".
+- **Production data:** a test account `smoketest` (smoketest@example.com, user id 1) exists from the deploy check;
+  DEPLOY.md "Known issues" says how to remove a user.
 - **Origin:** open `http://localhost:5173`, not `127.0.0.1`, or login gets 403.
 - **Vitest:** fails from Git Bash (lowercase `d:` drive loads two copies of Vitest); run it from PowerShell.
 - **npm install scripts** (esbuild, workerd, core-js) are blocked by npm and are not needed.
@@ -411,7 +441,7 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Hydration checks:** headless Edge through `playwright-core` (`channel: 'msedge'`), installed
   outside the project, against `npm run dev` (Vue logs mismatches there).
 
-## Rails files per remaining step (`D:\ROR\blog`, read only)
+## Rails files per step (`D:\ROR\blog`, read only; for reference)
 - **3:**
   - `app/controllers/api/v1/sessions_controller.rb`, `registrations_controller.rb`
   - `app/controllers/concerns/refresh_token_cookie.rb`, `app/controllers/application_controller.rb`
@@ -424,4 +454,5 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
   - `app/controllers/api/v1/comments_controller.rb`, `profiles_controller.rb`, `passwords_controller.rb`, `users_controller.rb`
   - `app/serializers/comment_serializer.rb`, `user_serializer.rb`
   - `app/models/comment.rb`, `user.rb`, `app/controllers/concerns/paginatable.rb`
-- **6:** `config/initializers/auth.rb` (`APP_ORIGIN`), `config/environments/production.rb`, `README.md` (production sections)
+- **6:** `config/initializers/auth.rb` (`APP_ORIGIN`), `config/environments/production.rb` (`assume_ssl`, no
+  `config.hosts`), `render.yaml`, `README.md` ("Deploying to Render", "The Worker proxy")
