@@ -15,6 +15,12 @@ export interface CoverImage {
 interface ArticleBase {
   id: number
   title: string
+  // From the title, made by Rails only (on create and whenever the title
+  // changes). Not unique.
+  slug: string
+  // "<id>-<slug>": the article's page is /articles/<path_param>
+  // (utils/article-path.ts). Never build it in the frontend.
+  path_param: string
   status: Status
   user_id: number
   author: ArticleAuthor
