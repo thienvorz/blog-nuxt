@@ -22,7 +22,7 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | PATCH | `/me/password` | Bearer | `{current_password,password,password_confirmation}` (top level) → 200 Session; 422 `current_password: is incorrect` |
 | GET | `/users/:username` | – | `?page&per_page` → `{user: PublicUser, articles: ListItem[], meta}` (public articles only; case-insensitive) |
 | GET | `/articles` | optional | `?page&per_page&q` → `{articles: ListItem[], meta}` (public + your own private; never archived). With `q`: full-text search, see below |
-| GET | `/articles/:id` | optional | → Article (raw Markdown `body`) |
+| GET | `/articles/:id` | optional | → Article (raw Markdown `body`). `:id` = `5` or `5-<slug>` (see **Slugs**) |
 | POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author |
 | DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
 | GET | `/articles/:id/comments` | optional | → `{comments: Comment[]}` (author of the article also sees non-public) |
@@ -36,8 +36,8 @@ Shapes (see `app/types/`, they mirror the serializers):
 - User `{ id, username, email, avatar, created_at }`; only the owner ever gets the email.
 - PublicUser `{ id, username, avatar, created_at }`, ArticleAuthor `{ id, username, avatar }`.
 - `avatar`: `{ thumb (128²), tiny (40²) } | null`.
-- Article `{ id, title, body, status, user_id, author, cover_image, likes_count, comments_count, liked_by_me, created_at, updated_at }`;
-  the ListItem has `excerpt` instead of `body`.
+- Article `{ id, title, slug, path_param, body, status, user_id, author, cover_image, likes_count, comments_count, liked_by_me, created_at, updated_at }`;
+  the ListItem has `excerpt` instead of `body`. `path_param` = `"<id>-<slug>"`.
 - `cover_image`: `{ card (800×450 crop), detail (≤1600×900) } | null`.
 - Comment `{ id, article_id, commenter, author: {id, username, avatar_url}|null, body, status, created_at, updated_at }`.
 - `status`: `public | private | archived`. Image URLs are relative `/rails/active_storage/...` paths.
@@ -49,6 +49,17 @@ for guests, so it is `false` in everything SSR renders; the frontend takes the l
 `GET /me/likes` instead. Deleting a user or an article deletes its likes.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
+
+**Slugs** (Rails README "Article slugs and URLs"; frontend work: "To do: slugs in article URLs" below):
+- `slug` comes from the title: accents removed (`đ` → `d`), lowercase `[a-z0-9-]`, ≤ 80 characters, `bai-viet` when
+  the title has nothing usable. Rails sets it on create and **whenever the title changes**. It is not unique and
+  never sent by clients.
+- `path_param` = `"<id>-<slug>"` (`"5-hoc-rails-co-ban"`), in every Article and ListItem (lists, search, profile,
+  show, create, update).
+- Every article `:id` / `:article_id` in the API accepts `5` or `5-<anything>`. Rails uses only the leading id:
+  a stale slug still returns the article, with the current `slug`/`path_param`. **Rails never redirects.**
+- Id format (Rails `Article::PARAM_FORMAT`): `/^([1-9][0-9]{0,18})(?:-|$)/`. `abc`, `0-x`, `05` and `5abc` are a
+  404. Visibility is unchanged: someone else's private article is a 404 by id and by id-slug.
 
 **Search** (`GET /articles?q=...`, no separate endpoint; Rails README "Searching articles"):
 - Titles and bodies. Accents and case don't matter, both ways (`hoc rails` = `HỌC RAILS` = "Học Rails",
@@ -117,6 +128,49 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
 8. **SEO:** list, detail and public profile pages are server-rendered with title, description,
    canonical and Open Graph tags. Absolute URLs come only from `NUXT_PUBLIC_SITE_URL`: required
    in production (every request answers 500 without it), request origin in dev only.
+
+## To do: slugs in article URLs
+
+Rails is ready: branch `feature/article-slugs` in `D:\ROR\blog`. It deploys in two pushes and must be **live
+before this ships**. Check:
+`curl.exe -s "https://blog-api-gdvw.onrender.com/api/v1/articles?per_page=1"` shows `path_param`.
+Page URLs become `/articles/5-hoc-rails-co-ban`. Old `/articles/5` links (shared, indexed) must keep working.
+
+1. **Types:** add `slug: string` and `path_param: string` to Article and ListItem (`app/types/`).
+2. **Parse the route param**: one helper in `app/utils/`, the same regex as Rails, `/^([1-9][0-9]{0,18})(?:-|$)/`
+   → the numeric id or null.
+   - Today `pages/articles/[id]/index.vue` and `[id]/edit.vue` validate with `/^\d+$/`, so `5-slug` is a 404 there.
+     Replace that `validate` with the helper (no match → 404 without an API call).
+   - `/articles/new` still never matches.
+3. **API calls keep the numeric id**: `/articles/${id}`, likes, comments, PATCH, DELETE. The `useFetch` key then stays
+   the same across the redirect below, so the article isn't fetched twice.
+4. **Redirect to the canonical URL** on the detail page:
+   - Once the article has loaded and `route.params.id !== article.path_param`:
+     `` navigateTo({ path: `/articles/${path_param}`, query: route.query, hash: route.hash }, { redirectCode: 301, replace: true }) ``.
+     It runs both in SSR (a real 301) and on the client.
+   - Covers old `/articles/5` links and renamed titles. Browsers keep `#comments` across a 301 that has no fragment.
+   - Only on success: never redirect for a 404/503.
+   - Also redirect after the client-side refetch of a private article that 404'd during SSR (decision 1).
+   - Put the decision in a pure function (e.g. `articleRedirectPath(param, article)`) and test it.
+5. **Links use `path_param`**:
+   - `ArticleCard` (`articlePath`)
+   - `CommentCount` (`/articles/${path_param}#comments`, list and detail)
+   - `HeaderSearch` (`navigateTo` on pick, and any option hrefs)
+   - `ArticleForm` `cancelTo`
+   - after create (`new.vue`) and after an edit (`edit.vue`: the title may have changed, so use the **response's**
+     `path_param`)
+   - the detail page's Edit button and edit.vue's "Back to the article"
+6. **Edit page:** `/articles/${path_param}/edit`. Parse the id with the same helper. No redirect is needed there: it
+   is `noindex` and behind login.
+7. **SEO:** `usePageSeo` `path` (canonical, `og:url`) = `/articles/${path_param}` on the detail page, also for the
+   404/503 states where only the param is known (keep today's behaviour there).
+8. **Never compute slugs in the frontend**: always take `path_param` from the API. Slugs are generated on the server
+   only, so Vietnamese handling stays in one place.
+9. **Tests (Vitest):**
+   - The parser: `5`, `5-x`, `5-` → 5; `abc`, `0`, `0-x`, `05`, `5abc`, `-5`, 20 digits → null.
+   - The redirect decision: same param → none; `5` / a stale slug → `path_param`; query and hash kept.
+   - Then in headless Edge: old `/articles/5` → 301 → slug URL; rename a title → the old URL redirects; no
+     hydration warnings.
 
 ## What's built
 ```
@@ -386,6 +440,9 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       on the workers.dev host, API, images, assets, 404s, Origin check, login + reload + logout in Edge; a real
       cold start answered with Render's loading page (→ 503 panel). **Not checked live:** content features on the
       production data (the database was empty; see the DEPLOY.md smoke test), the cron firing in production.
+
+- [ ] Slugs in article URLs: Rails side done (`slug`, `path_param`, `:id` accepts `5-slug`), frontend work listed
+      in "To do: slugs in article URLs".
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
