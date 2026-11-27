@@ -2,7 +2,7 @@
 import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
-import type { Article } from '~/types'
+import type { Article, Comment } from '~/types'
 
 // One article, server-rendered with SEO tags: GET /api/v1/articles/:id
 // Only numeric ids match; /articles/abc is the 404 page.
@@ -33,6 +33,17 @@ watch(
     if (error.value || (article.value && article.value.status !== 'public')) refresh()
   },
 )
+
+// The heart: GET /me/likes for this article once the user is known.
+useLikedState(() => (article.value ? [article.value.id] : null))
+
+// comments_count counts public comments only. New comments are always posted
+// as public; a deleted one counts only if it was public.
+function adjustCommentsCount(comment: Comment, delta: 1 | -1) {
+  const a = article.value
+  if (!a || comment.status !== 'public') return
+  article.value = { ...a, comments_count: Math.max(0, a.comments_count + delta) }
+}
 
 // Hide the cover if its image cannot be served, instead of a broken image.
 const coverFailed = ref(false)
@@ -184,7 +195,18 @@ function goBack() {
       <MarkdownContent :source="article.body" />
     </a-card>
 
-    <ArticleComments :key="article.id" :article-id="article.id" :article-user-id="article.user_id" />
+    <div class="article-stats">
+      <LikeButton :article="article" size="middle" />
+      <CommentCount :count="article.comments_count" :to="`/articles/${article.id}#comments`" />
+    </div>
+
+    <ArticleComments
+      :key="article.id"
+      :article-id="article.id"
+      :article-user-id="article.user_id"
+      @added="(comment) => adjustCommentsCount(comment, 1)"
+      @deleted="(comment) => adjustCommentsCount(comment, -1)"
+    />
   </article>
 </template>
 
@@ -207,6 +229,12 @@ function goBack() {
   height: auto;
   margin: 0 auto 16px;
   border-radius: 8px;
+}
+.article-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 .article-alert {
   margin-bottom: 16px;

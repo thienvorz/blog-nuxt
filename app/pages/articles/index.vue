@@ -79,6 +79,10 @@ watch(
 )
 
 const articles = computed(() => data.value?.articles ?? [])
+
+// The hearts: one GET /me/likes per page once the list has loaded (again
+// after pagination, a new search, or the refetch on login/logout).
+useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
 const totalCount = computed(() => data.value?.meta.total_count ?? 0)
 const loadError = computed(() => (error.value ? toApiError(error.value).message : null))
 // The results shown are for the query in the URL (not the previous one,

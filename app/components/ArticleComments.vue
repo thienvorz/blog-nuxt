@@ -15,6 +15,9 @@ import type { Comment, CommentsResponse } from '~/types'
 //   auth is unknown (SSR, hydration) neither, so both sides render the same.
 // - The article's author can delete comments (Popconfirm).
 const props = defineProps<{ articleId: number; articleUserId: number }>()
+// After a comment was posted or deleted here (also "already deleted": it was
+// in the list), so the page can keep the article's comments_count in sync.
+const emit = defineEmits<{ added: [comment: Comment]; deleted: [comment: Comment] }>()
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -51,6 +54,7 @@ async function postComment() {
       body: { comment: { body: form.body.trim(), status: 'public' } },
     })
     setComments([...(data.value?.comments ?? []), comment])
+    emit('added', comment)
     form.body = ''
     formRef.value?.clearValidate()
     message.success('Comment posted.')
@@ -66,7 +70,12 @@ const deletingId = ref<number | null>(null)
 
 async function deleteComment(comment: Comment) {
   deletingId.value = comment.id
-  const remove = () => setComments((data.value?.comments ?? []).filter((c) => c.id !== comment.id))
+  const remove = () => {
+    const list = data.value?.comments ?? []
+    if (!list.some((c) => c.id === comment.id)) return
+    setComments(list.filter((c) => c.id !== comment.id))
+    emit('deleted', comment)
+  }
   try {
     await $api(`/articles/${props.articleId}/comments/${comment.id}`, { method: 'DELETE' })
     remove()
@@ -86,7 +95,7 @@ async function deleteComment(comment: Comment) {
 </script>
 
 <template>
-  <section class="comments" aria-labelledby="comments-title">
+  <section id="comments" class="comments" aria-labelledby="comments-title">
     <a-typography-title id="comments-title" :level="3">
       Comments<template v-if="comments.length > 0"> ({{ comments.length }})</template>
     </a-typography-title>

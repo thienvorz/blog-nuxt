@@ -1,0 +1,73 @@
+<script setup lang="ts">
+import { HeartFilled, HeartOutlined } from '@ant-design/icons-vue'
+import { until } from '@vueuse/core'
+
+import type { LikeTarget } from '~/utils/article-likes'
+
+// The heart with the like count. The count is server-rendered; the heart is
+// "not liked" until the client has loaded the liked state (useLikedState on
+// the page), so SSR and hydration render the same.
+// - Guests go to /login?redirect=<this page>.
+// - Users toggle it optimistically (stores/likes.ts); clicks while the
+//   request runs are ignored.
+const props = withDefaults(defineProps<{ article: LikeTarget; size?: 'small' | 'middle' }>(), { size: 'small' })
+
+const auth = useAuthStore()
+const likes = useLikesStore()
+const route = useRoute()
+
+const state = computed(() => likes.view(props.article))
+const label = computed(() => `Like (${state.value.count} ${state.value.count === 1 ? 'like' : 'likes'})`)
+
+// Right after hydration auth may not be known yet: wait for it (once).
+let waiting = false
+
+async function onClick() {
+  if (waiting) return
+  if (!auth.isKnown) {
+    waiting = true
+    await until(() => auth.isKnown).toBe(true)
+    waiting = false
+  }
+  if (!auth.isLoggedIn) {
+    await navigateTo(loginLocation(route.fullPath))
+    return
+  }
+  await likes.toggle(props.article)
+}
+</script>
+
+<template>
+  <a-button
+    type="text"
+    :size="size"
+    class="like-button"
+    :class="{ 'like-button-liked': state.liked }"
+    :aria-label="label"
+    :aria-pressed="state.liked"
+    :title="state.liked ? 'Unlike' : 'Like'"
+    @click.prevent.stop="onClick"
+  >
+    <template #icon>
+      <HeartFilled v-if="state.liked" />
+      <HeartOutlined v-else />
+    </template>
+    <span class="like-count">{{ state.count }}</span>
+  </a-button>
+</template>
+
+<style scoped>
+.like-button {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 6px;
+  color: rgba(0, 0, 0, 0.45);
+}
+.like-button-liked,
+.like-button-liked:hover {
+  color: #eb2f96;
+}
+.like-count {
+  font-variant-numeric: tabular-nums;
+}
+</style>

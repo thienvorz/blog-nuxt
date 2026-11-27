@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LoadingOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { HeartOutlined, LoadingOutlined, MessageOutlined, SearchOutlined } from '@ant-design/icons-vue'
 
 import type { ArticleListItem, ArticlesResponse } from '~/types'
 
@@ -130,6 +130,10 @@ function onKeydownCapture(event: KeyboardEvent) {
                 :query="suggestions.query.value"
               />
             </div>
+            <div class="suggestion-counts">
+              <span :aria-label="`${articleFor(value)!.likes_count} likes`"><HeartOutlined /> {{ articleFor(value)!.likes_count }}</span>
+              <span :aria-label="`${articleFor(value)!.comments_count} comments`"><MessageOutlined /> {{ articleFor(value)!.comments_count }}</span>
+            </div>
           </div>
           <div v-else-if="value === ALL" class="suggestion-all">
             <SearchOutlined /> {{ label }} for “{{ suggestions.query.value }}”
@@ -185,6 +189,13 @@ function onKeydownCapture(event: KeyboardEvent) {
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
+}
+.header-search-popup .suggestion-counts {
+  display: flex;
+  gap: 12px;
+  color: rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 18px;
 }
 .header-search-popup .suggestion-all {
   color: #1677ff;

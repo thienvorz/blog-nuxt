@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–5 and search done (branch `port-blog-ui`). Remaining features are built from scratch
+Steps 1–5, search and likes done (branch `port-blog-ui`). Remaining features are built from scratch
 against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
@@ -27,16 +27,25 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | GET | `/articles/:id/comments` | optional | → `{comments: Comment[]}` (author of the article also sees non-public) |
 | POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?}}` → 201 Comment |
 | DELETE | `/articles/:id/comments/:cid` | Bearer | article's author only → 204 |
+| POST / DELETE | `/articles/:id/like` | Bearer | no body → 200 `{liked, likes_count}`; idempotent; 404 = article you can't see (also your own private/archived) |
+| GET | `/me/likes?article_ids=1,2,3` | Bearer | → `{liked_article_ids: number[]}` (request order, no duplicates; unknown/invisible ids left out; max 100 distinct ids, else 400; `article_ids=` → `[]`) |
 
 Shapes (see `app/types/`, they mirror the serializers):
 - Session `{ access_token, expires_in: 900, user: User }`
 - User `{ id, username, email, avatar, created_at }`; only the owner ever gets the email.
 - PublicUser `{ id, username, avatar, created_at }`, ArticleAuthor `{ id, username, avatar }`.
 - `avatar`: `{ thumb (128²), tiny (40²) } | null`.
-- Article `{ id, title, body, status, user_id, author, cover_image, created_at, updated_at }`; the ListItem has `excerpt` instead of `body`.
+- Article `{ id, title, body, status, user_id, author, cover_image, likes_count, comments_count, liked_by_me, created_at, updated_at }`;
+  the ListItem has `excerpt` instead of `body`.
 - `cover_image`: `{ card (800×450 crop), detail (≤1600×900) } | null`.
 - Comment `{ id, article_id, commenter, author: {id, username, avatar_url}|null, body, status, created_at, updated_at }`.
 - `status`: `public | private | archived`. Image URLs are relative `/rails/active_storage/...` paths.
+
+**Likes** (Rails README "Likes"): one like per user and article. Like/unlike are idempotent (send the
+state you want) and answer the current total, other users' likes included. `comments_count` counts
+**public comments only** (the article's author sees the same number). `liked_by_me` is always `false`
+for guests, so it is `false` in everything SSR renders; the frontend takes the liked state from
+`GET /me/likes` instead. Deleting a user or an article deletes its likes.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
 
@@ -128,11 +137,12 @@ app/
   components/  AppHeader (search, guest buttons / avatar menu: New article, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleListItem, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
-               UrlPagination, ArticleComments, ProfileForm, AvatarInput
-  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus, useSearchSuggestions,
+               UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus, useSearchSuggestions, useLikedState,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
+  stores/likes.ts  the hearts (utils/article-likes.ts with $api): view, toggle, loadLiked, setUser
   stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
                   changePassword, logoutEverywhere, setSession, setUser, clear, isAuthor(id)
   types/       API shapes
@@ -144,7 +154,8 @@ app/
                lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
                profileFormData), format (formatDate, formatMonth), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
-               snippetAround), latest-request (createLatestRequest)
+               snippetAround), latest-request (createLatestRequest), article-likes (createArticleLikes,
+               watchLikedState)
 server/middleware/rails-proxy.ts   h3 proxyRequest to NUXT_RAILS_URL (+ utils/rails-target.ts)
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy target, site URL)
@@ -230,6 +241,29 @@ shared/utils/site-url.ts   parseSiteUrl     tests/   Vitest (markdown XSS, proxy
     (folded per character with an index map back to the original, so "hoc" marks "Học"), word prefixes
     only, query words split on whitespace and the characters Rails ignores, regex characters escaped;
     overlapping/adjacent matches are merged. Titles and excerpts in the dropdown and the results list.
+- **Likes and counts:**
+  - Counts are server-rendered: `LikeButton` (heart + count) and `CommentCount` (links to
+    `/articles/:id#comments`) in the `actions` row of `ArticleListItem` (list, search results,
+    profile) and under the article card on the detail page. The header dropdown shows both counts as
+    plain text (no button: a click there picks the suggestion).
+  - Liked state: `utils/article-likes.ts` (plain Vue, tested), one instance per app in
+    `stores/likes.ts`, kept in closure variables (not store state, never in the payload). Every heart
+    is "not liked" in SSR and during hydration. Each page calls
+    `useLikedState(() => status === 'success' ? ids : null)`: once the user is known, ONE
+    `GET /me/likes` for the page's ids. Keyed on user + ids, so pagination / a new search / login send
+    one new request, the same ids never twice, and logout clears the hearts without a request.
+    `ids` is null while the list loads and the load waits a tick, so on login (the list page refetches
+    to include private articles) only the refetched list is loaded. A late response for an older page
+    is dropped (`createLatestRequest`); a heart clicked while a load runs keeps its own state.
+    `liked_by_me` is ignored.
+  - Toggle: guests → `/login?redirect=<page>` (a click while auth is still unknown waits for it).
+    Users: optimistic heart and ±1 at once, then `likes_count` from the response; on failure roll
+    back to the previous state + `message.error` (404: "no longer available"; 401 is left to `$api`).
+    Clicks on a heart with a request in flight are ignored (other hearts still work).
+  - Count override: the response's count is stored with the `likes_count` it was made on; when the
+    article is fetched again with a different `likes_count`, the fresh value wins.
+  - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted`; the page
+    adds/removes 1 only for public comments (new comments are always public), never below 0.
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -291,6 +325,14 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       `<script>`/`"><img>` query stays text (parsed with parse5). **Not checked against real Rails**: it
       answered 500 (`uninitialized constant Article::PgSearch`, it needs a restart after the pg_search gem),
       so these ran against a mock API that follows the README contract.
+- [x] Likes and counts: heart + count and comment count on cards, search results, profile list and
+      the detail page (SSR), counts in the header dropdown, optimistic like/unlike with rollback and
+      pending-click guard, liked state from one `GET /me/likes` per page, `comments_count` synced on
+      the detail page (see "Likes and counts" above). Checked: typecheck, Vitest (optimistic toggle and
+      response count, rollback, double click = one request, one /me/likes per page across login /
+      pagination / refetch / logout, stale page response dropped, click during load kept, 100-id cap,
+      retry after a failed load). **Not checked yet:** in a browser against real Rails (hydration
+      warnings, the login redirect, the dropdown layout), `npm run preview` (workerd).
 - [ ] 6. CLAUDE.md and DEPLOY.md: env vars and secrets, `npm run deploy`, Workers dashboard,
       `NUXT_RAILS_URL`, `NUXT_PUBLIC_SITE_URL`, `APP_ORIGIN` on Rails
 

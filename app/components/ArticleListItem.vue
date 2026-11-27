@@ -2,7 +2,8 @@
 import type { ArticleListItem } from '~/types'
 
 // One article in a vertical <a-list> (the article list, a user's profile).
-// Use inside the list's renderItem slot.
+// Use inside the list's renderItem slot. The page loads the liked state of its
+// hearts with useLikedState.
 const props = defineProps<{
   article: ArticleListItem
   // Hide the author, e.g. on that author's own profile page.
@@ -45,6 +46,12 @@ const articlePath = computed(() => `/articles/${props.article.id}`)
     </a-list-item-meta>
     <!-- Plain text from the API (Markdown already stripped): never v-html. -->
     <p class="item-excerpt"><HighlightText :text="article.excerpt" :query="highlight" /></p>
+
+    <!-- Server-rendered counts; the heart's liked state comes later (useLikedState on the page). -->
+    <template #actions>
+      <LikeButton :article="article" />
+      <CommentCount :count="article.comments_count" :to="`${articlePath}#comments`" />
+    </template>
   </a-list-item>
 </template>
 

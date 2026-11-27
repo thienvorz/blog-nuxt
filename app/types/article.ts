@@ -19,6 +19,13 @@ interface ArticleBase {
   user_id: number
   author: ArticleAuthor
   cover_image: CoverImage | null
+  // Likes from everybody (the current total when the article was fetched).
+  likes_count: number
+  // PUBLIC comments only, so the article's author sees the same number.
+  comments_count: number
+  // Always false for guests, so false in everything the server renders. The
+  // hearts take the liked state from GET /me/likes instead (stores/likes.ts).
+  liked_by_me: boolean
   created_at: string
   updated_at: string
 }
@@ -52,4 +59,17 @@ export interface ArticleParams {
 export interface ArticlesResponse {
   articles: ArticleListItem[]
   meta: PaginationMeta & { query?: string }
+}
+
+// POST / DELETE /articles/:id/like (idempotent: send the state you want).
+// likes_count is the current total, other users' likes included.
+export interface LikeResponse {
+  liked: boolean
+  likes_count: number
+}
+
+// GET /me/likes?article_ids=1,2,3 (at most 100 distinct ids): the ones you
+// have liked, in request order. Unknown or invisible ids are left out.
+export interface LikedArticlesResponse {
+  liked_article_ids: number[]
 }

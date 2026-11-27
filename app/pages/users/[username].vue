@@ -41,6 +41,9 @@ watch(data, normalizeUrl)
 
 const user = computed(() => data.value?.user ?? null)
 const articles = computed(() => data.value?.articles ?? [])
+
+// The hearts: one GET /me/likes per page of articles.
+useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
 const totalCount = computed(() => data.value?.meta.total_count ?? 0)
 
 // Your own profile: a link to edit it. auth.user is null during SSR and
