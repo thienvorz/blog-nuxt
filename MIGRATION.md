@@ -187,7 +187,7 @@ app/
                article-form (validators = Article model, image check, FormData builder),
                markdown-editor (toolbar edits), pagination (pageParams, pageQuery,
                lastPageRedirect), comments (toThreads, add/replaceComment, canEdit/canDelete/canReply,
-               countDelta, isGoneError, visibleCount, commentBy), profile (profilePath,
+               countDelta, isGoneError, visibleCount, mentionOf, commentBy), profile (profilePath,
                profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-states (createArticleStates,
@@ -290,8 +290,9 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
   - Threads: top-level comments newest first, replies oldest first under them, indented one level (44px, 28px on
     phones). `data` keeps the API's order; `toThreads` makes the shown order. Everything stays in the SSR HTML, plain
     text, no `v-html`. Heading "Comments (N)" = `visibleCount` (replies included, placeholders not).
-  - A reply to a reply starts with an `@username` link (`reply_to`, to the profile), its own element: never put
-    "@username" into the body.
+  - A reply to a reply starts with an `@username` link (`mentionOf(comment)`: `reply_to`, to the profile), its own
+    element: never put "@username" into the body. Not when the author answered their own reply: Rails still sets
+    `reply_to` to them, the frontend hides "@yourself" (the data stays). The form then says "Replying to yourself".
   - Placeholder (`deleted`): only "This comment was deleted", no avatar, author, time or actions. Its replies stay and
     can be answered; the placeholder itself has no Reply (Rails would answer 422).
   - Reply: on every comment and reply (not placeholders), also for guests and while auth is unknown (SSR = client);
@@ -560,6 +561,8 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       - Deleted meanwhile (through the API, as another user): reply → 404 message + refetch, edit → 404 message, reply to
         a fresh placeholder → 422 message, delete of a deleted reply → "already deleted" and its placeholder gone.
       - `comments_count` on the page equals Rails before and after each of the 11 actions.
+      - Self-replies (follow-up, against `npm run dev`, 17 checks): answering your own comment or reply says "Replying
+        to yourself" and shows no "@you" (Rails still stores `reply_to`); others' replies to you still show "@you".
       Screenshots at 1280 and 390 px (thread, placeholder, reply and edit forms, long words, line breaks).
       **Not checked:** a real Rails 422 on `body` (blank is blocked in the client; the 422 was mocked), against Render
       (Rails side not deployed), Safari/Firefox, a reply by the article's author under a private comment (Rails makes

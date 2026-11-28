@@ -10,6 +10,7 @@ import {
   countDelta,
   findComment,
   isGoneError,
+  mentionOf,
   newestFirst,
   oldestFirst,
   replaceComment,
@@ -245,6 +246,25 @@ describe('countDelta (comments_count: public, not placeholders, replies included
 
   it('0 when a placeholder is deleted again', () => {
     expect(countDelta('deleted', comment({ deleted: true, body: null }))).toBe(0)
+  })
+})
+
+describe('mentionOf (the "@username" before a reply)', () => {
+  it('shows whom a reply to a reply answered', () => {
+    expect(mentionOf(comment({ author: BOB, reply_to: { id: 1, username: 'alice' } }))).toEqual({ id: 1, username: 'alice' })
+  })
+
+  it('nothing for a top-level comment or a direct reply', () => {
+    expect(mentionOf(comment({ reply_to: null }))).toBeNull()
+    expect(mentionOf(comment({ parent_id: 1, reply_to: null }))).toBeNull()
+  })
+
+  it('nothing when the author answered their own reply (Rails still sets reply_to)', () => {
+    expect(mentionOf(comment({ author: BOB, reply_to: { id: 2, username: 'bob' } }))).toBeNull()
+  })
+
+  it('kept for an old comment without an author', () => {
+    expect(mentionOf(comment({ author: null, reply_to: { id: 2, username: 'bob' } }))).toEqual({ id: 2, username: 'bob' })
   })
 })
 

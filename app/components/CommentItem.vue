@@ -3,7 +3,8 @@ import type { Comment } from '~/types'
 
 // One comment or reply: avatar, "author · time", the text, the actions.
 // Plain text only: interpolation escapes it, CSS keeps the line breaks.
-// - A reply to a reply starts with "@username" (reply_to, linking to the
+// - A reply to a reply starts with "@username" (mentionOf: not when the
+//   author answered their own reply; reply_to, linking to the
 //   profile). It is its own element, never part of the body.
 // - A deleted placeholder shows only "This comment was deleted": no author,
 //   avatar, text or actions (its replies are rendered by the parent).
@@ -32,6 +33,7 @@ const props = withDefaults(
 const emit = defineEmits<{ reply: []; edit: []; delete: [] }>()
 
 const by = computed(() => commentBy(props.comment))
+const mention = computed(() => mentionOf(props.comment))
 </script>
 
 <template>
@@ -59,7 +61,7 @@ const by = computed(() => commentBy(props.comment))
       </div>
       <!-- The edit form, or the text: on one line on purpose (white-space: pre-wrap would show template whitespace). -->
       <slot v-if="editing" />
-      <p v-else class="comment-body"><NuxtLink v-if="comment.reply_to" :to="profilePath(comment.reply_to.username)" class="comment-mention">@{{ comment.reply_to.username }}</NuxtLink>{{ comment.reply_to ? ' ' : '' }}{{ comment.body }}</p>
+      <p v-else class="comment-body"><NuxtLink v-if="mention" :to="profilePath(mention.username)" class="comment-mention">@{{ mention.username }}</NuxtLink>{{ mention ? ' ' : '' }}{{ comment.body }}</p>
       <div v-if="!editing && (canReply || canEdit || canDelete)" class="comment-actions">
         <a-button v-if="canReply" type="link" size="small" class="comment-action" @click="emit('reply')">Reply</a-button>
         <a-button v-if="canEdit" type="link" size="small" class="comment-action" @click="emit('edit')">Edit</a-button>

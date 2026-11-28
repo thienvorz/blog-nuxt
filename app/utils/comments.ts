@@ -1,4 +1,4 @@
-import type { Comment, CommentThread, ValidationErrors } from '~/types'
+import type { Comment, CommentReplyTo, CommentThread, ValidationErrors } from '~/types'
 
 // The API lists comments oldest first (order(:created_at, :id)). Top-level
 // comments are shown newest first, replies oldest first (a conversation reads
@@ -98,6 +98,15 @@ export function canReply(comment: Comment): boolean {
 export function countDelta(change: 'added' | 'deleted', comment: Comment): -1 | 0 | 1 {
   if (comment.status !== 'public' || comment.deleted) return 0
   return change === 'added' ? 1 : -1
+}
+
+// The "@username" shown before a reply's text, or null. Rails sets reply_to
+// on every reply to a reply, also when the author answered their own reply:
+// "@yourself" says nothing, so it is not shown (the data stays as it is).
+export function mentionOf(comment: Comment): CommentReplyTo | null {
+  const to = comment.reply_to
+  if (!to || (comment.author !== null && comment.author.id === to.id)) return null
+  return to
 }
 
 // A failed reply/edit/delete because the comment is gone or changed meanwhile

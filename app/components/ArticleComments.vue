@@ -96,6 +96,8 @@ const replyTarget = ref<ReplyTarget | null>(null)
 const replyBody = ref('')
 const replyComment = computed(() => (replyTarget.value ? findComment(list.value, replyTarget.value.commentId) : undefined))
 const replyBy = computed(() => (replyComment.value ? commentBy(replyComment.value) : null))
+// Answering your own comment or reply: "Replying to yourself", not "@you".
+const replyToSelf = computed(() => !!replyComment.value && isCommentAuthor(replyComment.value, userId.value))
 
 function closeReply() {
   replyTarget.value = null
@@ -291,7 +293,8 @@ async function deleteComment(comment: Comment) {
           <div class="comment-reply-main">
             <p class="comment-replying">
               Replying to
-              <NuxtLink v-if="replyBy.username" :to="profilePath(replyBy.username)" class="comment-replying-name">@{{ replyBy.username }}</NuxtLink>
+              <template v-if="replyToSelf">yourself</template>
+              <NuxtLink v-else-if="replyBy.username" :to="profilePath(replyBy.username)" class="comment-replying-name">@{{ replyBy.username }}</NuxtLink>
               <span v-else class="comment-replying-name">{{ replyBy.name }}</span>
             </p>
             <!-- Keyed by the answered comment: moving the form focuses it again, the draft stays. -->
@@ -301,7 +304,7 @@ async function deleteComment(comment: Comment) {
               :name="`reply-${thread.id}`"
               submit-label="Reply"
               placeholder="Write a reply…"
-              :label="`Your reply to ${replyBy.name}`"
+              :label="replyToSelf ? 'Your reply to yourself' : `Your reply to ${replyBy.name}`"
               :min-rows="1"
               cancelable
               autofocus
