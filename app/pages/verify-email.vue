@@ -15,6 +15,11 @@ import { until } from '@vueuse/core'
 //   After the answer the page waits until auth is known and, if logged in,
 //   fetches /me again: the banner and the restrictions go away, and the
 //   wording of a failed link depends on whether this account is verified.
+// - The result is shown only after that, so "Verifying…" lasts until the
+//   startup refresh is done: people close this tab as soon as they read
+//   "Email verified", and a tab closed while its refresh is in flight can
+//   lose the rotated cookie, which ends the session in every tab (MIGRATION.md
+//   "Gotchas").
 usePageSeo(() => ({ title: 'Verify your email', path: '/verify-email', noindex: true }))
 const linkToken = useLinkToken()
 
@@ -40,10 +45,10 @@ async function checkAccount() {
 
 async function verify() {
   if (!token) return
+  let result: 'verified' | 'invalid'
   try {
     await $api('/email/verify', { method: 'POST', body: { token } })
-    token = null
-    state.value = 'verified'
+    result = 'verified'
   } catch (error) {
     const apiError = toApiError(error)
     if (verifyOutcome(apiError) === 'error') {
@@ -52,10 +57,11 @@ async function verify() {
       state.value = 'error'
       return
     }
-    token = null
-    state.value = 'invalid'
+    result = 'invalid'
   }
+  token = null
   await checkAccount()
+  state.value = result
 }
 
 async function retry() {
@@ -72,8 +78,8 @@ onMounted(async () => {
   if (token) {
     await verify()
   } else {
-    state.value = 'missing'
     await checkAccount()
+    state.value = 'missing'
   }
 })
 
