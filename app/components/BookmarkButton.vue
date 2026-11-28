@@ -39,11 +39,18 @@ async function onClick() {
 </template>
 
 <style scoped>
-.bookmark-button {
+/* The heart's padding instead of Ant's fixed icon-only width, so heart,
+   comments and bookmark sit at even gaps. */
+.bookmark-button.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  padding-inline: 6px;
   color: var(--token-color-text-tertiary);
 }
-.bookmark-button-saved,
-.bookmark-button-saved:hover {
+.bookmark-button.bookmark-button-saved,
+.bookmark-button.bookmark-button-saved:hover {
   color: var(--token-color-primary);
 }
 </style>

@@ -77,28 +77,26 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
       <!-- Plain text from the API (Markdown already stripped): never v-html. -->
       <p v-if="article.excerpt" class="card-excerpt"><HighlightText :text="article.excerpt" :query="highlight" /></p>
 
-      <!-- Server-rendered counts; the heart's and the bookmark's state come later
-           (useArticleStates on the page). The bookmark sits apart, at the right end. -->
+      <!-- Heart · comments · bookmark, evenly spaced. Server-rendered counts; the heart's
+           and the bookmark's state come later (useArticleStates on the page). -->
       <div class="card-footer">
         <LikeButton :article="article" class="card-raised" />
         <CommentCount :count="article.comments_count" :to="`${href}#comments`" class="card-raised" />
+        <BookmarkButton :article="article" class="card-raised" />
+        <span v-if="savedList" class="card-raised card-saved" aria-live="polite">
+          <template v-if="removed">
+            Removed from saved<span aria-hidden="true"> · </span>
+            <a-button type="link" size="small" class="card-undo" :disabled="bookmark.pending" @click.prevent.stop="undo">
+              Undo
+            </a-button>
+          </template>
+          <template v-else>Saved <RelativeTime :iso="savedTime" /></template>
+        </span>
         <!-- Lists only include private articles for their author. -->
         <a-tag v-if="article.status === 'private'" color="orange" class="card-tag">
           <template #icon><LockOutlined /></template>
           Private
         </a-tag>
-        <span class="card-end">
-          <span v-if="savedList" class="card-raised card-saved" aria-live="polite">
-            <template v-if="removed">
-              Removed from saved<span aria-hidden="true"> · </span>
-              <a-button type="link" size="small" class="card-undo" :disabled="bookmark.pending" @click.prevent.stop="undo">
-                Undo
-              </a-button>
-            </template>
-            <template v-else>Saved <RelativeTime :iso="savedTime" /></template>
-          </span>
-          <BookmarkButton :article="article" class="card-raised" />
-        </span>
       </div>
     </div>
 
@@ -217,16 +215,9 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
   align-items: center;
   gap: var(--token-margin-xs);
   /* Buttons have their own padding: line their icons up with the text. */
-  margin: var(--token-margin-sm) -4px 0 -6px;
+  margin: var(--token-margin-sm) 0 0 -6px;
 }
-/* The bookmark (and on the Saved page its note) apart, at the right end. */
-.card-end {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--token-margin-xxs);
-  margin-inline-start: auto;
-  min-width: 0;
-}
+/* Saved page: "Saved <time>" / "Removed from saved · Undo" after the bookmark. */
 .card-saved {
   color: var(--token-color-text-tertiary);
   font-size: var(--token-font-size-sm);

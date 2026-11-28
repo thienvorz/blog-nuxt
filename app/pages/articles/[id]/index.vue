@@ -219,7 +219,7 @@ function goBack() {
     <div class="article-stats">
       <LikeButton :article="article" size="middle" />
       <CommentCount :count="article.comments_count" :to="`${articlePath(article)}#comments`" />
-      <BookmarkButton :article="article" size="middle" class="article-bookmark" />
+      <BookmarkButton :article="article" size="middle" />
     </div>
 
     <ArticleComments
@@ -257,10 +257,6 @@ function goBack() {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-}
-/* Apart from the heart and the comments, at the right end. */
-.article-bookmark {
-  margin-inline-start: auto;
 }
 .article-alert {
   margin-bottom: 16px;

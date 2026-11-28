@@ -299,8 +299,10 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     Users: optimistic heart and ±1 at once, then `likes_count` from the response; on failure roll
     back to the previous state + `message.error` (404: "no longer available"; 401 is left to `$api`).
     Clicks on a heart with a request in flight are ignored (other hearts still work).
-  - **Bookmarks** (`BookmarkButton`, icon only, no count: bookmarks are private): at the right end of the card
-    footer and of the detail page's action row (`margin-inline-start: auto`), apart from the heart and comments.
+  - **Bookmarks** (`BookmarkButton`, icon only, no count: bookmarks are private): right after the heart and the
+    comment count, on cards and in the detail page's action row (heart · comments · bookmark, even gaps: the button
+    has the heart's 6px side padding instead of Ant's fixed icon-only width). Not pushed to the right edge: on cards
+    with a thumbnail that put it mid-card, on cards without one at the far right.
     Same state module and the same rules as the heart (SSR/hydration "not saved", state from the page's one
     `/me/article_states`, optimistic, rollback, pending guard, per-flag: a heart in flight doesn't block the bookmark).
     Errors: 404 "This article is no longer available.", else "The article could not be saved / removed from your
@@ -318,7 +320,7 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     request, so an icon clicked while the list loads keeps its own state, as with a load. This is the only place
     `liked_by_me` is used.
   - Cards (`ArticleCardList saved-list` → `ArticleCard :saved-at`) show "Saved <RelativeTime>" next to the bookmark
-    at the right end of the footer. **Removing a bookmark keeps the card until the next load** (decision): dimmed,
+    in the footer. **Removing a bookmark keeps the card until the next load** (decision): dimmed,
     "Removed from saved · Undo" (`aria-live`). Undo (or the icon) saves it again: a new bookmark, so the note shows the
     response's time (`bookmarkedAt`) and it moves to the top on the next load. "Removed" is just
     `bookmarkView().bookmarked === false`, so un-saving on the detail page and going back shows it too (the page
@@ -478,7 +480,10 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       - States: one `/me/article_states` per page across login / reload / pagination / detail / profile, none for guests,
         logout clears without a request.
       - Button: SSR HTML all "not saved", guest → `/login?redirect=`, double click = one POST, a card click doesn't open
-        the article, heart untouched, kept after reload, mocked 404 / 500 roll back with the message, at the right end.
+        the article, heart untouched, kept after reload, mocked 404 / 500 roll back with the message.
+        Position (fix after the first deploy): heart · comments · bookmark with even gaps (21/20 px between glyphs) on
+        cards with and without a thumbnail, the detail page and the Saved page (note right after the bookmark), at
+        1280 and 390 px.
       - Saved page: SSR skeleton + noindex, guest → login → back, empty state, header item, newest first, hearts from
         `liked_by_me` with no `/me/article_states`, remove → dimmed + Undo + count, Undo → "Saved just now", reload past
         the end → last page, all removed → reload → empty state, a slow older page response is dropped, un-saved on the
