@@ -11,6 +11,8 @@ export interface ApiError {
   errors: ValidationErrors
   // One human-readable summary, for alerts and notifications.
   message: string
+  // Seconds from the Retry-After header (429 rate limits), or null.
+  retryAfter: number | null
 }
 
 const DEFAULT_MESSAGES: { [status: number]: string } = {
@@ -19,6 +21,7 @@ const DEFAULT_MESSAGES: { [status: number]: string } = {
   403: 'You are not allowed to do that.',
   404: 'Not found.',
   422: 'Please fix the errors below.',
+  429: 'Too many requests. Please try again later.',
   500: 'The server had a problem. Please try again later.',
   502: 'The API server is not reachable. Please try again later.',
   // Render (loading page, timeouts): the API is asleep or starting.
@@ -72,27 +75,50 @@ export function formErrors(errors: ValidationErrors, fieldNames: readonly string
   return result
 }
 
+// Retry-After as seconds. Rails sends whole seconds (the rate limit's window,
+// an upper bound); an HTTP date or anything else is ignored.
+export function parseRetryAfter(value: string | null | undefined): number | null {
+  if (typeof value !== 'string' || !/^\s*\d+\s*$/.test(value)) return null
+  const seconds = Number(value.trim())
+  return Number.isSafeInteger(seconds) ? seconds : null
+}
+
+// The message for a 429. Retry-After is the whole window, so the wait is at
+// most that long: "up to".
+export function rateLimitMessage(retryAfter: number | null): string {
+  if (retryAfter === null) return DEFAULT_MESSAGES[429]!
+  const minutes = Math.max(1, Math.ceil(retryAfter / 60))
+  return `Too many requests. Please try again in up to ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`
+}
+
+function headerOf(response: unknown, name: string): string | null {
+  const headers = (response as { headers?: { get?: unknown } } | undefined)?.headers
+  return headers && typeof headers.get === 'function' ? (headers.get(name) as string | null) : null
+}
+
 export function toApiError(error: unknown): ApiError {
   const e = (error && typeof error === 'object' ? error : {}) as {
     statusCode?: number
     status?: number
-    response?: { status?: number }
+    response?: { status?: number; headers?: unknown }
     data?: unknown
   }
   const status = e.statusCode ?? e.response?.status ?? e.status ?? null
 
   if (!status) {
-    return { status: null, errors: {}, message: 'Network error: could not reach the server.' }
+    return { status: null, errors: {}, message: 'Network error: could not reach the server.', retryAfter: null }
   }
 
   const body = e.data as { errors?: unknown } | undefined
   const errors = isValidationErrors(body?.errors) ? body.errors : {}
+  const retryAfter = parseRetryAfter(headerOf(e.response, 'retry-after'))
   const messages = fullMessages(errors)
-  // For 422 the details go next to the form fields, so keep the summary generic.
-  const message =
-    status !== 422 && messages.length > 0
-      ? messages.join(' ')
-      : (DEFAULT_MESSAGES[status] ?? `Request failed (HTTP ${status}).`)
+  // For 422 the details go next to the form fields, so keep the summary
+  // generic. A 429 says how long to wait instead of Rails' "try again later".
+  let message: string
+  if (status === 429) message = rateLimitMessage(retryAfter)
+  else if (status !== 422 && messages.length > 0) message = messages.join(' ')
+  else message = DEFAULT_MESSAGES[status] ?? `Request failed (HTTP ${status}).`
 
-  return { status, errors, message }
+  return { status, errors, message, retryAfter }
 }

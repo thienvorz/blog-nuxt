@@ -2,8 +2,8 @@ import type { Rule } from 'ant-design-vue/es/form'
 
 // API errors for an Ant Design form. 422 messages for the form's fields go
 // next to those fields (a-form-item :validate-status / :help); "base" and any
-// other error (wrong login, 403, network) go above the form. A field's server
-// error disappears as soon as its value changes.
+// other error (wrong login, 403, 429 with its wait, network) go above the
+// form. A field's server error disappears as soon as its value changes.
 //
 //   const serverErrors = useServerErrors(form, ['email', 'password'])
 //   try { ... } catch (e) { serverErrors.set(e) }
@@ -26,6 +26,12 @@ export function useServerErrors<F extends string>(model: Record<F, unknown>, fie
 
   function set(error: unknown) {
     const apiError = toApiError(error)
+    // Rate limited: the wait (from Retry-After) instead of Rails' base text.
+    if (apiError.status === 429) {
+      fields.value = {}
+      form.value = [apiError.message]
+      return
+    }
     const split = formErrors(apiError.errors, fieldNames)
     fields.value = split.fields
     form.value = split.form.length > 0 || Object.keys(split.fields).length > 0 ? split.form : [apiError.message]

@@ -18,6 +18,11 @@ export interface User {
   username: string
   email: string
   avatar: Avatar | null
+  // When the email address was verified (ISO time), null = not verified yet.
+  // New signups start unverified, and PATCH /me with a new email makes it
+  // null again. Until then POST /articles and POST /articles/:id/comments
+  // answer 403 errors.email_verification (utils/email-verification.ts).
+  email_verified_at: string | null
   created_at: string
 }
 
