@@ -30,7 +30,9 @@ interface ArticleBase {
   // PUBLIC comments only, so the article's author sees the same number.
   comments_count: number
   // Always false for guests, so false in everything the server renders. The
-  // hearts take the liked state from GET /me/likes instead (stores/likes.ts).
+  // hearts take the liked state from GET /me/article_states instead
+  // (stores/article-states.ts). Articles have no bookmark field: bookmarks
+  // are private.
   liked_by_me: boolean
   created_at: string
   updated_at: string
@@ -74,8 +76,17 @@ export interface LikeResponse {
   likes_count: number
 }
 
-// GET /me/likes?article_ids=1,2,3 (at most 100 distinct ids): the ones you
-// have liked, in request order. Unknown or invisible ids are left out.
-export interface LikedArticlesResponse {
+// POST / DELETE /articles/:id/bookmark (idempotent). bookmarked_at is when
+// the article was first saved (saving again keeps it); null after DELETE.
+export interface BookmarkResponse {
+  bookmarked: boolean
+  bookmarked_at: string | null
+}
+
+// GET /me/article_states?article_ids=1,2,3 (at most 100 distinct ids): the
+// ones you have liked and bookmarked, in request order. Unknown or invisible
+// ids are left out.
+export interface ArticleStatesResponse {
   liked_article_ids: number[]
+  bookmarked_article_ids: number[]
 }

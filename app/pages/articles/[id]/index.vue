@@ -53,8 +53,8 @@ watch(
   },
 )
 
-// The heart: GET /me/likes for this article once the user is known.
-useLikedState(() => (article.value ? [article.value.id] : null))
+// The heart: GET /me/article_states for this article once the user is known.
+useArticleStates(() => (article.value ? [article.value.id] : null))
 
 // comments_count counts public comments only. New comments are always posted
 // as public; a deleted one counts only if it was public.

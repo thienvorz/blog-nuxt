@@ -50,8 +50,8 @@ const listLoading = useListLoading(
   () => JSON.stringify([username.value, page.value, perPage.value]),
 )
 
-// The hearts: one GET /me/likes per page of articles.
-useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
+// The hearts: one GET /me/article_states per page of articles.
+useArticleStates(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
 const totalCount = computed(() => data.value?.meta.total_count ?? 0)
 
 // Your own profile: a link to edit it. auth.user is null during SSR and

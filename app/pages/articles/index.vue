@@ -86,9 +86,9 @@ const listLoading = useListLoading(
   () => JSON.stringify([page.value, perPage.value, searchQuery.value]),
 )
 
-// The hearts: one GET /me/likes per page once the list has loaded (again
+// The hearts: one GET /me/article_states per page once the list has loaded (again
 // after pagination, a new search, or the refetch on login/logout).
-useLikedState(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
+useArticleStates(() => (status.value === 'success' ? articles.value.map((article) => article.id) : null))
 const totalCount = computed(() => data.value?.meta.total_count ?? 0)
 const loadError = computed(() => (error.value ? toApiError(error.value).message : null))
 // Rails didn't answer (Render waking up): the retrying panel instead of the list.

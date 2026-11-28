@@ -5,7 +5,7 @@ import type { ArticleListItem } from '~/types'
 
 // One article in a list (articles, search results, a user's profile), inside
 // <ArticleCardList>. The page loads the liked state of the hearts
-// (useLikedState).
+// (useArticleStates).
 //
 // The whole card opens the article without nesting links: the title link's
 // ::after stretches over the card, and the author link, the time tooltip, the
@@ -62,7 +62,7 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
       <!-- Plain text from the API (Markdown already stripped): never v-html. -->
       <p v-if="article.excerpt" class="card-excerpt"><HighlightText :text="article.excerpt" :query="highlight" /></p>
 
-      <!-- Server-rendered counts; the heart's liked state comes later (useLikedState on the page). -->
+      <!-- Server-rendered counts; the heart's liked state comes later (useArticleStates on the page). -->
       <div class="card-footer">
         <LikeButton :article="article" class="card-raised" />
         <CommentCount :count="article.comments_count" :to="`${href}#comments`" class="card-raised" />

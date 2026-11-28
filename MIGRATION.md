@@ -29,7 +29,8 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?}}` → 201 Comment |
 | DELETE | `/articles/:id/comments/:cid` | Bearer | article's author only → 204 |
 | POST / DELETE | `/articles/:id/like` | Bearer | no body → 200 `{liked, likes_count}`; idempotent; 404 = article you can't see (also your own private/archived) |
-| GET | `/me/likes?article_ids=1,2,3` | Bearer | → `{liked_article_ids: number[]}` (request order, no duplicates; unknown/invisible ids left out; max 100 distinct ids, else 400; `article_ids=` → `[]`) |
+| GET | `/me/article_states?article_ids=1,2,3` | Bearer | → `{liked_article_ids, bookmarked_article_ids}` (request order, no duplicates; unknown/invisible ids left out; max 100 distinct ids, else 400; `article_ids=` → `[]`). The frontend's only per-page state fetch |
+| GET | `/me/likes?article_ids=1,2,3` | Bearer | → `{liked_article_ids}`, same rules. Still works; no longer used by the frontend |
 
 Shapes (see `app/types/`, they mirror the serializers):
 - Session `{ access_token, expires_in: 900, user: User }`
@@ -46,7 +47,7 @@ Shapes (see `app/types/`, they mirror the serializers):
 state you want) and answer the current total, other users' likes included. `comments_count` counts
 **public comments only** (the article's author sees the same number). `liked_by_me` is always `false`
 for guests, so it is `false` in everything SSR renders; the frontend takes the liked state from
-`GET /me/likes` instead. Deleting a user or an article deletes its likes.
+`GET /me/article_states` instead. Deleting a user or an article deletes its likes.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
 
@@ -152,12 +153,13 @@ app/
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount,
                ServerWaking ("waking up" panel with auto-retry)
-  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useLikedState,
+  composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useArticleStates,
                useThemeVars, useNow, useListLoading,
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
-  stores/likes.ts  the hearts (utils/article-likes.ts with $api): view, toggle, loadLiked, setUser
+  stores/article-states.ts  hearts + bookmarks (utils/article-states.ts with $api): likeView, bookmarkView,
+                  toggleLike, toggleBookmark, loadStates, setUser
   stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
                   changePassword, logoutEverywhere, setSession, setUser, clear, isAuthor(id)
   types/       API shapes
@@ -169,8 +171,8 @@ app/
                lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
                profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
-               snippetAround), latest-request (createLatestRequest), article-likes (createArticleLikes,
-               watchLikedState), article-path (articleIdFromParam, articlePath, articleRedirectPath)
+               snippetAround), latest-request (createLatestRequest), article-states (createArticleStates,
+               watchArticleStates), article-path (articleIdFromParam, articlePath, articleRedirectPath)
 server/utils/rails-proxy.ts        proxyToRails(): the proxy in plain fetch (+ utils/rails-target.ts)
 server/worker-entry.ts             production Worker entry: assets, then the proxy (streams), then Nitro
 server/middleware/rails-proxy.ts   the same proxy for `npm run dev` and SSR's in-process calls
@@ -271,11 +273,11 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     `/articles/<path_param>#comments`) in the footer of `ArticleCard` (list, search results,
     profile) and under the article card on the detail page. The header dropdown shows both counts as
     plain text (no button: a click there picks the suggestion).
-  - Liked state: `utils/article-likes.ts` (plain Vue, tested), one instance per app in
-    `stores/likes.ts`, kept in closure variables (not store state, never in the payload). Every heart
-    is "not liked" in SSR and during hydration. Each page calls
-    `useLikedState(() => status === 'success' ? ids : null)`: once the user is known, ONE
-    `GET /me/likes` for the page's ids. Keyed on user + ids, so pagination / a new search / login send
+  - Liked state: `utils/article-states.ts` (plain Vue, tested; it holds the bookmark state too, one
+    request for both), one instance per app in `stores/article-states.ts`, kept in closure variables (not
+    store state, never in the payload). Every heart is "not liked" in SSR and during hydration. Each page
+    calls `useArticleStates(() => status === 'success' ? ids : null)`: once the user is known, ONE
+    `GET /me/article_states` for the page's ids. Keyed on user + ids, so pagination / a new search / login send
     one new request, the same ids never twice, and logout clears the hearts without a request.
     `ids` is null while the list loads and the load waits a tick, so on login (the list page refetches
     to include private articles) only the refetched list is loaded. A late response for an older page
@@ -431,8 +433,11 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       with `#comments` (scrolled there), guest still 404. **Not checked:** on production (not pushed yet),
       Safari/Firefox.
 
-- [ ] **To do: bookmarks** ("save for later" + a "Saved articles" page). The Rails side is done on branch
-      `feature/article-bookmarks` (not pushed or deployed yet: wait for it before testing against Render). Contract in the
+- [ ] **To do: bookmarks** ("save for later" + a "Saved articles" page). The Rails side is done and **deployed on
+      Render**. Frontend on branch `feature/article-bookmarks`: step 1 done (hearts load from `/me/article_states`, the
+      store holds bookmarks too; checked: typecheck, Vitest, headless Edge against `npm run dev` + local Rails at 1280
+      and 390 px, one request per page across login / reload / pagination / detail / profile, logout clears without a
+      request, no hydration warnings). Steps 2 (bookmark button) and 3 (Saved articles page) to do. Contract in the
       Rails README "Bookmarks":
       - `POST` / `DELETE /articles/:id/bookmark` (Bearer, `:id` = `5` or `5-<slug>`): idempotent, 200
         `{ bookmarked, bookmarked_at }` (`null` after DELETE). Re-saving keeps the original `bookmarked_at`.
@@ -441,8 +446,8 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
         Articles another author made private/archived are left out (the bookmark is kept and returns if the article is
         public again; removing it meanwhile is a 404). Your own private/archived articles stay.
       - `GET /me/article_states?article_ids=` (Bearer): `{ liked_article_ids, bookmarked_article_ids }`, same rules and
-        400s as `/me/likes`. Use it instead of `/me/likes` for the per-page state fetch (one request for hearts and
-        bookmark icons); `/me/likes` keeps working, so switch when convenient.
+        400s as `/me/likes`. The frontend uses it for the per-page state fetch (one request for hearts and bookmark
+        icons) since step 1; `/me/likes` keeps working but is no longer called.
       - Private: no count and no `bookmarked_by_me` in article JSON; SSR stays guest and the icon state comes only from
         `/me/article_states` (and from the bookmark responses).
 

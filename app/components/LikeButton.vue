@@ -2,22 +2,22 @@
 import { HeartFilled, HeartOutlined } from '@ant-design/icons-vue'
 import { until } from '@vueuse/core'
 
-import type { LikeTarget } from '~/utils/article-likes'
+import type { LikeTarget } from '~/utils/article-states'
 
 // The heart with the like count. The count is server-rendered; the heart is
-// "not liked" until the client has loaded the liked state (useLikedState on
-// the page), so SSR and hydration render the same.
+// "not liked" until the client has loaded the liked state (useArticleStates
+// on the page), so SSR and hydration render the same.
 // - Guests go to /login?redirect=<this page>.
-// - Users toggle it optimistically (stores/likes.ts); clicks while the
+// - Users toggle it optimistically (stores/article-states.ts); clicks while the
 //   request runs are ignored.
 const props = withDefaults(defineProps<{ article: LikeTarget; size?: 'small' | 'middle' }>(), { size: 'small' })
 
 const themeVars = useThemeVars()
 const auth = useAuthStore()
-const likes = useLikesStore()
+const states = useArticleStatesStore()
 const route = useRoute()
 
-const state = computed(() => likes.view(props.article))
+const state = computed(() => states.likeView(props.article))
 const label = computed(() => `Like (${state.value.count} ${state.value.count === 1 ? 'like' : 'likes'})`)
 
 // Right after hydration auth may not be known yet: wait for it (once).
@@ -34,7 +34,7 @@ async function onClick() {
     await navigateTo(loginLocation(route.fullPath))
     return
   }
-  await likes.toggle(props.article)
+  await states.toggleLike(props.article)
 }
 </script>
 
