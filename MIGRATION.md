@@ -1,7 +1,8 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–6, search, likes, slug URLs and bookmarks done (bookmarks: branch `feature/article-bookmarks`, not pushed). **Deployed** to
+Steps 1–6, search, likes, slug URLs, bookmarks and comment replies/editing done (replies: branch `feature/comment-replies`,
+not pushed; the Rails side is not deployed yet). **Deployed** to
 https://blog-nuxt.thienvovinpro123.workers.dev, Rails on Render: see `DEPLOY.md`. New features are built from
 scratch against the API. If the API needs a change: stop and write a separate prompt.
 
@@ -25,9 +26,10 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | GET | `/articles/:id` | optional | → Article (raw Markdown `body`). `:id` = `5` or `5-<slug>` (see **Slugs**) |
 | POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author |
 | DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
-| GET | `/articles/:id/comments` | optional | → `{comments: Comment[]}` (author of the article also sees non-public) |
-| POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?}}` → 201 Comment |
-| DELETE | `/articles/:id/comments/:cid` | Bearer | article's author only → 204 |
+| GET | `/articles/:id/comments` | optional | → `{comments: CommentThread[]}`: top-level comments, each with `replies` (one level), both oldest first. The article's author also sees non-public ones. A placeholder is listed only while it has replies you can see |
+| POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?,parent_id?}}` → 201 Comment. With `parent_id` a reply; a reply to a reply joins the top-level thread (`parent_id` = the top-level id, `reply_to` = the answered user). 404 `comment` = parent gone/hidden, 422 `parent: has been deleted` = parent is a placeholder |
+| PATCH | `/articles/:id/comments/:cid` | Bearer | `{comment:{body}}` → 200 Comment (no `replies`); the comment's author only (403 otherwise, the article's author too); sets `edited_at` only when the text changes; 422 `base` for a placeholder |
+| DELETE | `/articles/:id/comments/:cid` | Bearer | the comment's author **or** the article's author (else 403) → 204. With replies it becomes a placeholder; deleting the last reply under a placeholder removes the placeholder too; deleting a placeholder again changes nothing |
 | POST / DELETE | `/articles/:id/like` | Bearer | no body → 200 `{liked, likes_count}`; idempotent; 404 = article you can't see (also your own private/archived) |
 | POST / DELETE | `/articles/:id/bookmark` | Bearer | no body → 200 `{bookmarked, bookmarked_at}` (`null` after DELETE); idempotent, re-saving keeps the first `bookmarked_at`; 404 = article you can't see |
 | GET | `/me/bookmarks` | Bearer | `?page&per_page` → `{articles: (ListItem + bookmarked_at)[], meta}`, newest saved first |
@@ -42,12 +44,16 @@ Shapes (see `app/types/`, they mirror the serializers):
 - Article `{ id, title, slug, path_param, body, status, user_id, author, cover_image, likes_count, comments_count, liked_by_me, created_at, updated_at }`;
   the ListItem has `excerpt` instead of `body`. `path_param` = `"<id>-<slug>"`.
 - `cover_image`: `{ card (800×450 crop), detail (≤1600×900) } | null`.
-- Comment `{ id, article_id, commenter, author: {id, username, avatar_url}|null, body, status, created_at, updated_at }`.
+- Comment `{ id, article_id, parent_id, commenter, author: {id, username, avatar_url}|null, reply_to: {id, username}|null, body, status, deleted, edited_at, created_at, updated_at }`.
+  `parent_id`/`reply_to` are null for top-level comments; `reply_to` is set for a reply to a reply (null again if that
+  user is deleted). A placeholder has `deleted: true`, `body: null`. Use `edited_at` (not `updated_at`, which a soft
+  delete moves too) for "edited". CommentThread = Comment + `replies: Comment[]` (top-level comments in GET only).
+  Comment ids in URLs are plain ids (`7abc`, `07` → 404).
 - `status`: `public | private | archived`. Image URLs are relative `/rails/active_storage/...` paths.
 
 **Likes** (Rails README "Likes"): one like per user and article. Like/unlike are idempotent (send the
 state you want) and answer the current total, other users' likes included. `comments_count` counts
-**public comments only** (the article's author sees the same number). `liked_by_me` is always `false`
+**public comments and replies, not placeholders** (the article's author sees the same number). `liked_by_me` is always `false`
 for guests, so it is `false` in everything SSR renders; the frontend takes the liked state from
 `GET /me/article_states` instead. Deleting a user or an article deletes its likes.
 
@@ -162,7 +168,7 @@ app/
   components/  AppHeader (search, guest buttons / avatar menu: New article, Saved articles, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
-               UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount,
+               UrlPagination, ArticleComments, CommentItem, CommentForm, ProfileForm, AvatarInput, LikeButton, CommentCount,
                BookmarkButton, BookmarkIcon (static SVG ribbon: Ant has no bookmark icon),
                ServerWaking ("waking up" panel with auto-retry)
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useArticleStates,
@@ -180,7 +186,8 @@ app/
                auth-guard (guard decisions), session-lock (navigator.locks),
                article-form (validators = Article model, image check, FormData builder),
                markdown-editor (toolbar edits), pagination (pageParams, pageQuery,
-               lastPageRedirect), comments (newestFirst, commentBy), profile (profilePath,
+               lastPageRedirect), comments (toThreads, add/replaceComment, canEdit/canDelete/canReply,
+               countDelta, isGoneError, visibleCount, commentBy), profile (profilePath,
                profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-states (createArticleStates,
@@ -241,8 +248,7 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     non-public ones, shown with a StatusTag). Sorted newest first on the client (the API sends
     oldest first). The name is `author.username` (links to the profile) with its tiny avatar;
     old comments without `author` show the free-text `commenter`, no link. New comments are
-    sent as `status: 'public'` without `commenter`. Posting and deleting update the list
-    locally; a 404 on delete removes it too.
+    sent as `status: 'public'` without `commenter`. Replies and editing: see "Comment replies and editing".
   - Public profile: `/users/:username` is fetched with `encodeURIComponent`. A different case or
     a page past the last 301s to the canonical URL. Description "N public articles. Joined
     <Month YYYY>" (`formatMonth`, UTC, so SSR = client), og:image = avatar thumb, type `profile`.
@@ -280,6 +286,33 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     (folded per character with an index map back to the original, so "hoc" marks "Học"), word prefixes
     only, query words split on whitespace and the characters Rails ignores, regex characters escaped;
     overlapping/adjacent matches are merged. Titles and excerpts in the dropdown and the results list.
+- **Comment replies and editing** (`ArticleComments` → `CommentItem` + `CommentForm`; rules in `utils/comments.ts`, tested):
+  - Threads: top-level comments newest first, replies oldest first under them, indented one level (44px, 28px on
+    phones). `data` keeps the API's order; `toThreads` makes the shown order. Everything stays in the SSR HTML, plain
+    text, no `v-html`. Heading "Comments (N)" = `visibleCount` (replies included, placeholders not).
+  - A reply to a reply starts with an `@username` link (`reply_to`, to the profile), its own element: never put
+    "@username" into the body.
+  - Placeholder (`deleted`): only "This comment was deleted", no avatar, author, time or actions. Its replies stay and
+    can be answered; the placeholder itself has no Reply (Rails would answer 422).
+  - Reply: on every comment and reply (not placeholders), also for guests and while auth is unknown (SSR = client);
+    guests go through `useLoginFirst` to `/login?redirect=`. One form at a time, under the thread, "Replying to @x".
+    It is sent with the clicked comment's id (Rails moves it into the thread). The draft is the parent's v-model, so it
+    survives moving the form to another comment; Cancel/Escape discards it.
+  - Edit: the comment's author only (`canEdit`: not the article's author, not placeholders, not author-less old
+    comments). The text is swapped for the form (Save/Cancel), one edit at a time, independent of the reply form.
+    Unchanged text sends nothing. "edited" from `edited_at` only, with the time in a tooltip.
+  - Delete: the comment's author or the article's author (`canDelete`), Popconfirm ("Its replies stay…" when it has
+    replies). Edit and Delete appear once auth is known.
+  - Updates: POST and PATCH responses go into the list locally (`addComment` / `replaceComment`; PATCH has no
+    `replies`, the thread keeps its own). After a DELETE the list is **fetched again**: Rails decides between a
+    placeholder and removal (and drops a placeholder with its last reply), the frontend never guesses.
+  - Deleted meanwhile (`isGoneError`): 404 `errors.comment`, 422 `errors.parent` on a reply, 422 `errors.base` on an
+    edit → a message ("Your reply was not posted…", "Your changes were not saved…", "already deleted") and a refetch;
+    a form whose comment is then gone or a placeholder closes. A 404 for the article and 422 `body` are not this
+    (`body` goes under the field, anything else above the form).
+  - `CommentForm` (new comment, reply, edit): `submit` resolves (saved: the form resets), resolves `false` (handled by
+    the parent: text kept), or throws (422 `body` under the field, else an alert). The field label is the `label`
+    prop (an `aria-label` attribute would not reach the textarea's prop).
 - **Likes and counts:**
   - Counts are server-rendered: `LikeButton` (heart + count) and `CommentCount` (links to
     `/articles/<path_param>#comments`) in the footer of `ArticleCard` (list, search results,
@@ -310,8 +343,10 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     saved articles: …". `aria-label="Save for later"` + `aria-pressed`; the title says what a click does.
   - Count override: the response's count is stored with the `likes_count` it was made on; when the
     article is fetched again with a different `likes_count`, the fresh value wins.
-  - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted`; the page
-    adds/removes 1 only for public comments (new comments are always public), never below 0.
+  - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted` with the comment, the page applies
+    `countDelta` (never below 0): +1 for a new **public** comment or reply (a reply to a private comment comes back
+    private: the response's status counts), -1 when a public comment that was not already a placeholder is deleted
+    (whether it became a placeholder or was removed), also for a 404 "already deleted"; nothing for a placeholder.
 - **Saved articles** (`pages/me/bookmarks.vue`, header menu "Saved articles"):
   - `middleware: 'auth'`; SSR and hydration render skeleton cards (the server is a guest). The list is fetched on the
     client with `$api` once the user is known, and again on another page, page size or user (`createLatestRequest`: a
@@ -505,20 +540,30 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       no hydration warnings, the code block scrolls inside itself, the "…" menu closes when Delete opens the confirm, Cancel
       stays on the page, Post enabled only with text. **Not checked:** `npm run preview`, Safari/Firefox, dark mode (none yet).
 
-- [ ] To do: replies and comment editing. Rails side done on branch `feature/comment-replies` in `D:\RORlog` (not
-      pushed or deployed yet); the contract is README "Comments and replies" and "JSON shapes" there. Update the API
-      contract table above when building it. In short:
-      - `GET .../comments` returns top-level comments, each with a nested `replies` array (one level). New fields on
-        every comment: `parent_id`, `reply_to` (`{ id, username }` or null, for "@username"), `deleted`, `edited_at`.
-      - Reply: `POST .../comments` with `comment[parent_id]`; a reply to a reply joins the top-level thread.
-      - Edit: `PATCH .../comments/:id` with `comment[body]`, the comment's author only; show "edited" from `edited_at`,
-        not `updated_at`.
-      - Delete: now the comment's author **or** the article's author. A comment with replies becomes a placeholder
-        (`deleted: true`, `body: null`) that keeps its replies.
-      - **After that deploy, the current flat list** (`ArticleComments.vue`) shows only top-level comments (replies are
-        nested and ignored), a placeholder renders as an empty comment (`{{ item.body }}` prints null as nothing; the
-        `Comment` type still says `body: string`), and `comments_count` includes replies, so it can exceed the number
-        of listed comments. Nothing breaks, but build this soon after the Rails deploy.
+- [x] Comment replies and editing (branch `feature/comment-replies`; Rails side on its branch `feature/comment-replies`,
+      **not deployed yet**): one level of replies with "@username", inline reply form, edit with an "edited" label,
+      delete by the comment's or the article's author with placeholders, deleted-meanwhile handling, `comments_count`
+      rules (see "Comment replies and editing" above and the contract table). Checked: typecheck, Vitest (thread mapping,
+      local add/replace, permissions for bob / alice / guests / placeholders / author-less comments, count rules,
+      `isGoneError`); the API contract against local Rails with a script (reply to a reply, edit, 403s, 422s, 404s,
+      placeholder, count). Headless Edge (147 checks per run) against `npm run dev` **and** the production build in
+      workerd (`npm run preview`), both with local Rails, at 1280 and 390 px, no hydration warnings, console errors or
+      horizontal overflow; demo data made through the UI on article 1:
+      - Reply, reply to a reply (`@carol` link to the profile, body without it, same thread, oldest first), one form at
+        a time (draft moves with it, focus, Escape), guest Reply → `/login?redirect=` → back after login.
+      - Edit: prefilled, Save disabled when blank, a mocked Rails 422 under the field, replies kept, "edited" after a
+        reload and in the SSR HTML.
+      - Permissions: bob edits/deletes only his own; carol only Reply on others'; alice (article author) Delete but no
+        Edit on others'.
+      - Delete with replies → placeholder (no avatar/author/actions, replies kept and answerable, in the SSR HTML without
+        the old text); deleting the last reply removes it.
+      - Deleted meanwhile (through the API, as another user): reply → 404 message + refetch, edit → 404 message, reply to
+        a fresh placeholder → 422 message, delete of a deleted reply → "already deleted" and its placeholder gone.
+      - `comments_count` on the page equals Rails before and after each of the 11 actions.
+      Screenshots at 1280 and 390 px (thread, placeholder, reply and edit forms, long words, line breaks).
+      **Not checked:** a real Rails 422 on `body` (blank is blocked in the client; the 422 was mocked), against Render
+      (Rails side not deployed), Safari/Firefox, a reply by the article's author under a private comment (Rails makes
+      it private; the count rule uses the response's status, unit tested only).
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
@@ -542,6 +587,10 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Production data:** a test account `smoketest` (smoketest@example.com, user id 1) exists from the deploy check;
   DEPLOY.md "Known issues" says how to remove a user.
 - **Origin:** open `http://localhost:5173`, not `127.0.0.1`, or login gets 403.
+- **Rails after a migration:** a Rails server started before a migration keeps the old columns for writes: reads still
+  work, but creating a reply answered 500 `can't write unknown attribute 'parent_id'` until Rails was restarted.
+- **Nuxt DevTools** (`devtools.enabled`) draws a small floating Nuxt logo at the left edge under `npm run dev`; it shows
+  up in screenshots and is not part of the app (absent in `npm run preview`).
 - **Vitest:** fails from Git Bash (lowercase `d:` drive loads two copies of Vitest); run it from PowerShell.
 - **npm install scripts** (esbuild, workerd, core-js) are blocked by npm and are not needed.
 - **Linkify:** markdown-it 15 links `https://…` and emails, not bare `www.` hosts (kept on purpose).
@@ -593,5 +642,8 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
   - `app/controllers/api/v1/comments_controller.rb`, `profiles_controller.rb`, `passwords_controller.rb`, `users_controller.rb`
   - `app/serializers/comment_serializer.rb`, `user_serializer.rb`
   - `app/models/comment.rb`, `user.rb`, `app/controllers/concerns/paginatable.rb`
+- **Replies:** `app/controllers/api/v1/comments_controller.rb` (index threads, create with `parent_id`, update, destroy),
+  `app/serializers/comment_serializer.rb` (`call`, `thread`), `app/models/comment.rb` (`attach_to_thread`, `edit`,
+  `remove!`, `soft_delete!`, the `comments_count` callbacks), README "Comments and replies" and "JSON shapes"
 - **6:** `config/initializers/auth.rb` (`APP_ORIGIN`), `config/environments/production.rb` (`assume_ssl`, no
   `config.hosts`), `render.yaml`, `README.md` ("Deploying to Render", "The Worker proxy")
