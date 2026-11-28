@@ -505,6 +505,21 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       no hydration warnings, the code block scrolls inside itself, the "…" menu closes when Delete opens the confirm, Cancel
       stays on the page, Post enabled only with text. **Not checked:** `npm run preview`, Safari/Firefox, dark mode (none yet).
 
+- [ ] To do: replies and comment editing. Rails side done on branch `feature/comment-replies` in `D:\RORlog` (not
+      pushed or deployed yet); the contract is README "Comments and replies" and "JSON shapes" there. Update the API
+      contract table above when building it. In short:
+      - `GET .../comments` returns top-level comments, each with a nested `replies` array (one level). New fields on
+        every comment: `parent_id`, `reply_to` (`{ id, username }` or null, for "@username"), `deleted`, `edited_at`.
+      - Reply: `POST .../comments` with `comment[parent_id]`; a reply to a reply joins the top-level thread.
+      - Edit: `PATCH .../comments/:id` with `comment[body]`, the comment's author only; show "edited" from `edited_at`,
+        not `updated_at`.
+      - Delete: now the comment's author **or** the article's author. A comment with replies becomes a placeholder
+        (`deleted: true`, `body: null`) that keeps its replies.
+      - **After that deploy, the current flat list** (`ArticleComments.vue`) shows only top-level comments (replies are
+        nested and ignored), a placeholder renders as an empty comment (`{{ item.body }}` prints null as nothing; the
+        `Comment` type still says `body: string`), and `comments_count` includes replies, so it can exceed the number
+        of listed comments. Nothing breaks, but build this soon after the Rails deploy.
+
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
   crashed `nuxt build`, so `nitro.minify: false` (the Worker is ~360 KiB gzipped). Stop dev servers
