@@ -1,16 +1,18 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–6, search, likes, slug URLs, bookmarks and comment replies/editing done (replies: branch `feature/comment-replies`,
-not pushed; the Rails side is not deployed yet). **Deployed** to
+Steps 1–6, search, likes, slug URLs, bookmarks, comment replies/editing and email verification + password reset done
+(replies: branch `feature/comment-replies`; verification/reset: branch `feature/password-reset-email-verification`; both
+not pushed, and their Rails sides are not deployed yet). **Deployed** to
 https://blog-nuxt.thienvovinpro123.workers.dev, Rails on Render: see `DEPLOY.md`. New features are built from
 scratch against the API. If the API needs a change: stop and write a separate prompt.
 
 ## API contract (all under `/api/v1`, same origin via the proxy)
 
 Errors: always `{ "errors": { "<field>|base": ["msg", ...] } }`. 401 = missing/expired/revoked
-token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not found
-(also someone else's private article), 422 = validation, 400 = missing param / NUL byte.
+token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin; `email_verification` = unverified email on
+create), 404 = not found (also someone else's private article), 422 = validation, 400 = missing param / NUL byte,
+429 = rate limited (`base: Too many requests: try again later` + `Retry-After` in seconds, an upper bound).
 
 | Method | Path | Auth | Body → Response |
 | --- | --- | --- | --- |
@@ -19,15 +21,19 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | POST | `/auth/refresh` | cookie, Origin | no body → 200 Session + rotated cookie; 401 = session over |
 | DELETE | `/auth/logout` | cookie, Origin | → always 204, clears cookie |
 | DELETE | `/auth/sessions` | Bearer | log out everywhere → 204 |
-| GET / PATCH | `/me` | Bearer | User / multipart `user[username,email,avatar,remove_avatar]` → User |
+| GET / PATCH | `/me` | Bearer | User / multipart `user[username,email,avatar,remove_avatar]` → User. A new email → `email_verified_at: null` again and a verification email to the new address |
+| POST | `/me/email_verification` | Bearer | no body → 202 `{message}` (verification email sent again); 422 `email: is already verified`; 429 (3/h per user, 20/15 min per IP) |
+| POST | `/email/verify` | – | `{token}` → 204; 422 `token: is invalid or has expired` (also used, or for an older address); 400 `token` missing. Sessions untouched |
+| POST | `/password/forgot` | – | `{email}` → **always** 202 `{message}` (same for unknown emails); 400 only when `email` is missing; 429 (3/h per email, 20/15 min per IP) |
+| POST | `/password/reset` | – | `{token,password,password_confirmation}` → 204, **revokes every session** (all access tokens and refresh cookies) and marks the email verified; 422 `token` (invalid/expired/used) or `password`/`password_confirmation` (the token stays usable); 429 (10/15 min per IP) |
 | PATCH | `/me/password` | Bearer | `{current_password,password,password_confirmation}` (top level) → 200 Session; 422 `current_password: is incorrect` |
 | GET | `/users/:username` | – | `?page&per_page` → `{user: PublicUser, articles: ListItem[], meta}` (public articles only; case-insensitive) |
 | GET | `/articles` | optional | `?page&per_page&q` → `{articles: ListItem[], meta}` (public + your own private; never archived). With `q`: full-text search, see below |
 | GET | `/articles/:id` | optional | → Article (raw Markdown `body`). `:id` = `5` or `5-<slug>` (see **Slugs**) |
-| POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author |
+| POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author; POST: 403 `email_verification` when the email isn't verified (after 401/404) |
 | DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
 | GET | `/articles/:id/comments` | optional | → `{comments: CommentThread[]}`: top-level comments, each with `replies` (one level), both oldest first. The article's author also sees non-public ones. A placeholder is listed only while it has replies you can see |
-| POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?,parent_id?}}` → 201 Comment. With `parent_id` a reply; a reply to a reply joins the top-level thread (`parent_id` = the top-level id, `reply_to` = the answered user). 404 `comment` = parent gone/hidden, 422 `parent: has been deleted` = parent is a placeholder |
+| POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?,parent_id?}}` → 201 Comment. With `parent_id` a reply; a reply to a reply joins the top-level thread (`parent_id` = the top-level id, `reply_to` = the answered user). 404 `comment` = parent gone/hidden, 422 `parent: has been deleted` = parent is a placeholder; 403 `email_verification` when the email isn't verified (after 401/404) |
 | PATCH | `/articles/:id/comments/:cid` | Bearer | `{comment:{body}}` → 200 Comment (no `replies`); the comment's author only (403 otherwise, the article's author too); sets `edited_at` only when the text changes; 422 `base` for a placeholder |
 | DELETE | `/articles/:id/comments/:cid` | Bearer | the comment's author **or** the article's author (else 403) → 204. With replies it becomes a placeholder; deleting the last reply under a placeholder removes the placeholder too; deleting a placeholder again changes nothing |
 | POST / DELETE | `/articles/:id/like` | Bearer | no body → 200 `{liked, likes_count}`; idempotent; 404 = article you can't see (also your own private/archived) |
@@ -38,7 +44,9 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 
 Shapes (see `app/types/`, they mirror the serializers):
 - Session `{ access_token, expires_in: 900, user: User }`
-- User `{ id, username, email, avatar, created_at }`; only the owner ever gets the email.
+- User `{ id, username, email, avatar, email_verified_at, created_at }`; only the owner ever gets the email.
+  `email_verified_at`: ISO time or `null` = not verified (new signups, and after an email change; users from before the
+  feature are verified).
 - PublicUser `{ id, username, avatar, created_at }`, ArticleAuthor `{ id, username, avatar }`.
 - `avatar`: `{ thumb (128²), tiny (40²) } | null`.
 - Article `{ id, title, slug, path_param, body, status, user_id, author, cover_image, likes_count, comments_count, liked_by_me, created_at, updated_at }`;
@@ -63,6 +71,16 @@ responses and the Saved list. `/me/bookmarks` leaves out articles another author
 kept and returns if the article is public again; removing it meanwhile is a 404); your own private/archived articles
 stay. DELETE removes the row, so saving again later is a new bookmark with a new `bookmarked_at`. Deleting a user or an
 article deletes its bookmarks.
+
+**Email verification and password reset** (Rails README "Email verification and password reset", "Email delivery";
+frontend: "Email verification and password reset" under "What's built"):
+- Emails link to the frontend: `/verify-email?token=…` (24 h) and `/reset-password?token=…` (15 min), built with
+  `URI.encode_www_form` (`+` = space). Tokens are opaque, signed, single use; send them back exactly as received.
+- Unverified users can log in, read, like, bookmark, edit their profile and edit/delete their own content, but creating
+  articles, comments and replies is a 403 `{errors:{email_verification:["Verify your email address to create articles and comments"]}}`.
+- None of these endpoints use the cookie or need `Origin`. Rate limit counters live in Rails' cache (memory in
+  development: restarting Rails resets them). Behind the Worker every user shares one IP, so the per-IP limits are
+  site-wide.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
 
@@ -159,13 +177,16 @@ app/
                             (readingMinutes), Edit + Delete (Modal.confirm) in a "…" menu for the author only
   pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
                             client once logged in, 404 / 403 (not the author) panels
-  pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
+  pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards; login: "Forgot your password?",
+                            "Password changed" notice for ?password_reset=1
+  pages/verify-email.vue  the verification link: POST /email/verify on the client only (see "Email verification")
+  pages/forgot-password.vue, reset-password.vue  password reset by email (no guest middleware)
   pages/me/index.vue      own account (middleware 'auth'): ProfileForm, Security card (link to
                             the password page, "Log out everywhere" with Popconfirm)
   pages/me/password.vue   password change (middleware 'auth'), success panel
   pages/me/bookmarks.vue  Saved articles (middleware 'auth'): fetched on the client, URL pagination, keep-with-Undo
   pages/users/[username].vue  SSR public profile + SEO, 404, 301 to the real username case
-  components/  AppHeader (search, guest buttons / avatar menu: New article, Saved articles, My profile, Public profile,
+  components/  VerifyEmailBanner (layout), VerifyEmailNotice, ResendVerificationButton, AppHeader (search, guest buttons / avatar menu: New article, Saved articles, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, CommentItem, CommentForm, ProfileForm, AvatarInput, LikeButton, CommentCount,
@@ -173,15 +194,19 @@ app/
                ServerWaking ("waking up" panel with auto-retry)
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useArticleStates,
                useThemeVars, useNow, useListLoading, useLoginFirst (utils/login-gate.ts),
-               useServerErrors (+ ruleFrom) for Ant Design forms
+               useServerErrors (+ ruleFrom) for Ant Design forms, useLinkToken (token pages)
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
-  plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
+  plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration),
+               link-token.client.ts (moves a #token= hash out of the address before the router starts)
   stores/article-states.ts  hearts + bookmarks (utils/article-states.ts with $api): likeView, bookmarkView,
                   bookmarkedAt, toggleLike, toggleBookmark, loadStates, setUser, stamp, seed
+  stores/email-verification.ts  unverified, refreshUser() (GET /me, single-flight), resend() + one shared resendStatus
   stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
                   changePassword, logoutEverywhere, setSession, setUser, clear, isAuthor(id)
   types/       API shapes
-  utils/       markdown, api-errors (toApiError, fullMessages, formErrors), format, profile,
+  utils/       markdown, api-errors (toApiError + retryAfter, fullMessages, formErrors, parseRetryAfter, rateLimitMessage),
+               email-verification (takeLinkToken, hasLinkToken, isUnverified, isEmailVerificationError, verifyOutcome,
+               resetOutcome), format, profile,
                redirect (safeRedirect, loginLocation), auth-rules (validators = User model),
                auth-guard (guard decisions), session-lock (navigator.locks),
                article-form (validators = Article model, image check, FormData builder),
@@ -386,6 +411,40 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     stays and the redirect costs no request. Different articles still get their own instance.
   - The edit page parses the id the same way but never redirects (noindex, behind login).
   - SEO: canonical and `og:url` = `/articles/<path_param>`; the 404/503 states keep `/articles/<id>` (noindex).
+- **Email verification and password reset** (`utils/email-verification.ts` and `api-errors.ts`, tested):
+  - **Token pages** (`useLinkToken`): `?token=` and `#token=` both work (a hash never reaches a server; Rails could
+    switch to it without a frontend change). `<meta name="referrer" content="no-referrer">`, `noindex`, no canonical.
+    SSR renders a neutral state and never calls anything with the token; `payload.path` is set to the bare path (Nuxt
+    otherwise writes the request URL, query included, into the HTML). `plugins/link-token.client.ts` (order -25, before
+    `nuxt:router`) moves a `#token=` hash into memory with `history.replaceState`: Nuxt's start-up scroll would otherwise
+    pass `#token=…` to vue-router as a CSS selector, whose dev warning prints it. After mount `take()` reads the token,
+    `router.replace`s `?token=` away, and the page keeps it in a local variable only: never rendered, logged or in the
+    title. A reload then says "this link is incomplete: open the link from your email again".
+  - **`/verify-email`**: "Verifying your email…" (SSR), then verified / invalid (422, 400) / incomplete (no token) /
+    error with Try again (network, 5xx; the token stays in memory). After the answer it waits for auth and, if logged in,
+    refetches `/me`: an invalid or used link then says "already verified" (with the address) or offers "Send a new link";
+    guests get "Log in to request a new link". Any account's link works for anyone (alice can open bob's).
+  - **Unverified users** (`verification.unverified` = logged in and `email_verified_at === null`; false while auth is
+    unknown): `VerifyEmailBanner` at the top of the content ("Verify your email: we sent a link to {email}." + Resend;
+    not on `/verify-email`). It refetches `/me` when the tab becomes visible again, so verifying in another tab clears
+    the banner and the notices without a reload. `VerifyEmailNotice` replaces the new-article form, the new-comment form
+    and the reply form (closable: closes the reply area). Comment drafts live in `ArticleComments`, so they come back
+    after verifying. The article form, once shown, stays (a stale state must not throw away a typed article).
+  - **Resend** (`ResendVerificationButton`): one shared state in the store, so the banner and a notice agree: "Sent: check
+    your inbox.", the 429 wait, or another error; 422 "already verified" → message + `/me` refetch.
+  - **403 `email_verification` anyway** (stale state): shown in the form (as Rails' sentence: `email_verification` is a
+    sentence key in `fullMessages`, like `base`) and `/me` is refetched; comments/replies then become the notice, the
+    article form adds "Resend the verification email" to its alert.
+  - **Email change** (`ProfileForm`): a response with a new email and `email_verified_at: null` → "We sent a verification
+    link to {new}" alert; the banner follows from the store.
+  - **429**: `toApiError` reads `Retry-After` (whole seconds only) into `retryAfter` and says "Too many requests. Please
+    try again in up to N minutes." (rounded up; "up to": it is the whole window). `useServerErrors` shows it above the form.
+  - **`/forgot-password`**: shows the 202 `message` as is ("Check your inbox"; "Send it again" keeps the address), never
+    whether the account exists; logged in: a note and their address filled in.
+  - **`/reset-password`**: skeleton until mount, then the form (signup's rules). 204 → `auth.clear()`, `auth.logout()`
+    (`DELETE /auth/logout` clears the revoked cookie), `/login?password_reset=1`. Other tabs fall out on their next
+    request or refresh. 422 `token` (or 400) → "invalid or expired" + Request a new link; 422 password fields under the
+    fields, the form stays.
 - **UI conventions:**
   - `a-typography-title :level="2"` page headings; `a-card` for content; `a-result` for 404/error/403 panels.
   - `a-skeleton` while loading; `a-alert` + Retry for list errors; LinkButton for buttons that navigate.
@@ -567,31 +626,42 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       **Not checked:** a real Rails 422 on `body` (blank is blocked in the client; the 422 was mocked), against Render
       (Rails side not deployed), Safari/Firefox, a reply by the article's author under a private comment (Rails makes
       it private; the count rule uses the response's status, unit tested only).
-- [ ] To do: password reset + email verification. Rails side done on its branch
-      `feature/password-reset-email-verification` (**not pushed, not deployed**: production first needs an email
-      provider and `APP_URL`/`MAIL_FROM`/`MAIL_DELIVERY_METHOD` on Render; Rails README "Email delivery"). Contract
-      (Rails README "Email verification and password reset"); none of these use the cookie or need `Origin`:
-      - **User** gains `email_verified_at` (`string | null`; null = not verified). Signup users start unverified; users
-        from before the feature count as verified. `PATCH /me` with a new email makes it null again and sends a new email.
-      - **Unverified users** can log in and read, like, bookmark, edit their profile and edit/delete their own content,
-        but `POST /articles` and `POST /articles/:id/comments` (replies too) answer **403
-        `{errors:{email_verification:["Verify your email address to create articles and comments"]}}`** (after the 401
-        and 404 checks). This already affects existing pages once Rails deploys: ArticleForm shows it above the form
-        (useServerErrors); check the comment and reply forms, and consider a banner with "Resend" for unverified users.
-      - **Emails link to the frontend:** `/verify-email?token=…` (24 h) and `/reset-password?token=…` (15 min). Pages to
-        build; the token is opaque, single-use, and must not be logged or sent to analytics.
-      - `POST /email/verify` `{token}` → 204 (no login needed; the current access token can create right away, but
-        refetch `/me` for `email_verified_at`); 422 `{errors:{token:["is invalid or has expired"]}}` (also when already
-        used, or for an older address).
-      - `POST /me/email_verification` (Bearer, no body) → 202 `{message}`; 422 `{errors:{email:["is already verified"]}}`.
-      - `POST /password/forgot` `{email}` → always 202 `{message}` (same for unknown emails: show it as is, never "no
-        such account"); 400 `email` only when missing. Link it from `/login`.
-      - `POST /password/reset` `{token, password, password_confirmation}` → 204, then send the user to `/login`: every
-        session is revoked (also this browser's access token and cookie; clear the local auth state). 422 `token` (bad /
-        expired / used: offer "request a new link") or `password` / `password_confirmation` (the token stays usable).
-      - **429** `{errors:{base:["Too many requests: try again later"]}}` + `Retry-After` (seconds) on forgot (3/h per
-        email), reset and resend (3/h per user). Behind the Worker every user shares one IP, so the per-IP backstops
-        (20/15 min forgot and resend, 10/15 min reset) are site-wide.
+- [x] Email verification + password reset (branch `feature/password-reset-email-verification`; Rails side on its branch
+      of the same name, **not pushed, not deployed**: production first needs an email provider and
+      `APP_URL`/`MAIL_FROM`/`MAIL_DELIVERY_METHOD` on Render, Rails README "Email delivery"). `/verify-email`,
+      `/forgot-password`, `/reset-password`, "Forgot your password?" on `/login`, the unverified banner and notices, 403 and
+      429 handling, the email-change notice (see the contract table, "Email verification and password reset" under
+      "What's built", and Gotchas). Checked: typecheck, Vitest (token extraction from query and hash incl. form decoding,
+      unverified check, 403 detection, error-to-state mapping, `Retry-After` parsing and the wait message, the 403 sentence).
+      Headless Edge against local Rails (links read from `tmp/letter_opener`), at 1280 and 390 px, no hydration warnings,
+      console errors or horizontal overflow, the token never in the console, the title, the SSR HTML or a request other
+      than the page GET and the POST body:
+      - `/verify-email` (32 checks): SSR neutral with no API call (Rails log), noindex, no canonical, no-referrer; signup →
+        garbled link → invalid + Send a new link → email; real link → verified, store updated without a reload, token gone
+        from the address bar; reused / reloaded / older link → "already verified"; guest invalid and missing → Log in;
+        `#token=` link as a guest (the page GET carries no token); alice opening another account's link stays alice;
+        network error → Try again with the kept token.
+      - Unverified UI (37 checks): alice has no banner; a new signup gets the banner (also after a reload), notices instead
+        of the article / comment / reply forms, closable reply notice; Resend ×3 then 429 "up to 60 minutes", the notice
+        sharing the state; a stale "verified" state → the comment / reply / article 403 is shown, one `GET /me`, notices
+        back, the comment draft survives, the article form keeps its text with Resend; verifying in another tab → the tab
+        clears when visible again and can post; email change → alert, banner with the new address, email to it, the old
+        address's link invalid.
+      - Password reset (43 checks): login link; client email rule; known and unknown emails give identical pages (only the
+        known one gets an email), 429 on the 4th request for one address; reset with the account logged in on two browser
+        contexts plus a second tab: client mismatch, a server 422 (body changed on the way) keeps the token usable, mocked
+        429 "up to 15 minutes", success → `/login?password_reset=1` as a guest, the second tab sent to `/login` on its next
+        request, the other context a guest after reload, old password refused, new one works and the email counts as
+        verified, the link again → invalid; guest: no token → incomplete, garbled → invalid → Request a new link,
+        `#token=` reset end to end.
+      The same three scripts passed against `npm run dev` **and** the production build in workerd (`npm run preview`).
+      A repeat of the unverified-UI run in workerd stopped at Resend on Rails' per-IP limit (20 per 15 minutes, used up by
+      the runs), as expected. Fixed along the way: Nuxt wrote the token into the SSR payload (`payload.path`), vue-router's
+      dev warning printed a `#token=` hash, "Email verification Verify your…" in the 403 alert, and closing the
+      `/verify-email` tab right after "Email verified" could end the session (Gotchas).
+      **Not checked:** against Render and with real email delivery (Rails side not deployed), an expired token by waiting
+      (the expired case is the same 422 as invalid/used), Safari/Firefox, real tab switching (the `visibilitychange` event
+      was dispatched by hand), whether production Workers Logs record the token URL (local workerd traces have no URLs).
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
@@ -654,6 +724,20 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Expected console noise on 404 pages:** a page that fails `validate` (`/articles/abc`) logs `[NUXT_E1005]`
   (also on the live site before slugs), and an SSR 404 opened with `#comments` logs vue-router's
   `R0042 Couldn't find element "#comments"` before the client refetch. Both are harmless.
+- **Tokens in URLs and Workers Logs:** `wrangler.jsonc` has `observability.enabled`, and Workers Logs record each request's
+  URL. Opening an emailed link (`/verify-email?token=…`, `/reset-password?token=…`) therefore puts the token in
+  Cloudflare's logs before any frontend code can remove it (tokens are single use, 24 h / 15 min, and the logs are private
+  to the account). The fix is Rails linking with `#token=…`, which browsers never send: the frontend already accepts it
+  (`useLinkToken`), so that is a Rails-only change (README "Email verification and password reset", `frontend_url`).
+- **Closing a tab during its refresh:** refresh tokens rotate (single use). A tab closed while its start-up
+  `POST /auth/refresh` is in flight can lose the rotated cookie; the next refresh (any tab) sends the old one, Rails sees a
+  reuse and revokes the session: every tab of that browser is logged out. Seen in the headless checks when the
+  `/verify-email` tab was closed right after "Email verified"; that page now shows its result only after the refresh.
+  It applies to every page and predates email verification.
+- **Rate limits in development:** the counters live in Rails' memory. Repeated check runs can reach the per-IP
+  limits (20 per 15 minutes for forgot and resend); restarting Rails resets them.
+- **Expected dev console noise on forms:** Ant Design logs `async-validator: [...]` warnings for every failed client rule
+  under `npm run dev`.
 - **Article page key:** `pages/articles/[id]/index.vue` sets `definePageMeta({ key })` to the numeric id. Removing it
   makes every slug redirect refetch the article (see "Slugs in article URLs").
 
