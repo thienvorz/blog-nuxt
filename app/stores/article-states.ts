@@ -34,9 +34,12 @@ export const useArticleStatesStore = defineStore('article-states', () => {
   return {
     likeView: states.likeView,
     bookmarkView: states.bookmarkView,
+    bookmarkedAt: states.bookmarkedAt,
     toggleLike: states.toggleLike,
     toggleBookmark: states.toggleBookmark,
     loadStates: states.loadStates,
     setUser: states.setUser,
+    stamp: states.stamp,
+    seed: states.seed,
   }
 })

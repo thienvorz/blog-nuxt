@@ -83,6 +83,20 @@ export interface BookmarkResponse {
   bookmarked_at: string | null
 }
 
+// GET /me/bookmarks?page=&per_page= (Bearer): the user's saved articles, most
+// recently saved first. Articles another author made private/archived are
+// left out (and not counted) until they are public again; the user's own
+// articles always stay. liked_by_me is the user's here (fetched with the token).
+export interface BookmarkedArticleListItem extends ArticleListItem {
+  // When the user first saved it.
+  bookmarked_at: string
+}
+
+export interface BookmarksResponse {
+  articles: BookmarkedArticleListItem[]
+  meta: PaginationMeta
+}
+
 // GET /me/article_states?article_ids=1,2,3 (at most 100 distinct ids): the
 // ones you have liked and bookmarked, in request order. Unknown or invisible
 // ids are left out.

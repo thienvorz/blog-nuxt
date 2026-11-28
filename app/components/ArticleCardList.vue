@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ArticleListItem } from '~/types'
+import type { ArticleListItem, BookmarkedArticleListItem } from '~/types'
 
 // The article cards of a page (articles, search results, profile). The page
 // decides which loading state applies (useListLoading); SSR shows neither,
@@ -10,7 +10,7 @@ import type { ArticleListItem } from '~/types'
 // - Loaded and empty: `emptyText`.
 const props = withDefaults(
   defineProps<{
-    articles: readonly ArticleListItem[]
+    articles: readonly (ArticleListItem | BookmarkedArticleListItem)[]
     loading?: boolean
     stale?: boolean
     emptyText?: string
@@ -19,11 +19,16 @@ const props = withDefaults(
     headingLevel?: 2 | 3 | 4
     // Number of skeleton cards.
     skeletons?: number
+    // The Saved articles page: cards show when each was saved (bookmarked_at).
+    savedList?: boolean
   }>(),
   { emptyText: 'No articles yet', highlight: undefined, headingLevel: 3, skeletons: 3 },
 )
 
 const themeVars = useThemeVars()
+
+const savedAtOf = (article: ArticleListItem | BookmarkedArticleListItem) =>
+  props.savedList && 'bookmarked_at' in article ? article.bookmarked_at : undefined
 
 const showSkeletons = computed(() => props.loading || (props.stale && props.articles.length === 0))
 const busy = computed(() => props.loading || props.stale)
@@ -48,7 +53,13 @@ const busy = computed(() => props.loading || props.stale)
 
     <ul v-else class="card-items" :class="{ 'card-items-stale': stale }">
       <li v-for="article in articles" :key="article.id">
-        <ArticleCard :article="article" :hide-author="hideAuthor" :highlight="highlight" :heading-level="headingLevel" />
+        <ArticleCard
+          :article="article"
+          :hide-author="hideAuthor"
+          :highlight="highlight"
+          :heading-level="headingLevel"
+          :saved-at="savedAtOf(article)"
+        />
       </li>
     </ul>
   </div>

@@ -9,10 +9,12 @@ import { createLatestRequest } from '~/utils/latest-request'
 // unit tested without Nuxt; stores/article-states.ts creates one per app with
 // $api.
 //
-// - Liked and bookmarked state come only from GET /me/article_states
-//   (loadStates: ONE request per page for both), never from the article's
-//   liked_by_me: the server renders as a guest, so every heart and bookmark
-//   is "off" in the HTML and during hydration.
+// - Liked and bookmarked state come from GET /me/article_states (loadStates:
+//   ONE request per page for both), never from the liked_by_me of an article
+//   the server rendered: the server renders as a guest, so every heart and
+//   bookmark is "off" in the HTML and during hydration. The one exception is
+//   seed(): a list the client fetched as the user (the Saved articles page)
+//   already carries the state, so it needs no extra request.
 // - Counts (likes only; bookmarks are private and have none) start from the
 //   article's likes_count (server-rendered). After a like/unlike, the count
 //   from the API response wins, until the article is fetched again with a
@@ -42,6 +44,14 @@ export interface LikeView {
 export interface BookmarkView {
   bookmarked: boolean
   pending: boolean
+}
+
+// One article's state as a list fetched by this user already carries it
+// (GET /me/bookmarks: liked_by_me is the user's, and every item is saved).
+export interface SeedItem {
+  id: number
+  liked: boolean
+  bookmarked: boolean
 }
 
 export interface ArticleStatesOptions {
@@ -94,6 +104,8 @@ export function createArticleStates({ setLike, setBookmark, fetchStates, onLikeE
   const liked = createFlag()
   const bookmarked = createFlag()
   const counts = reactive(new Map<number, CountOverride>())
+  // bookmarked_at from the last bookmark response (null after removing).
+  const savedAt = reactive(new Map<number, string | null>())
 
   // Whose state the flags hold, and which ids were last loaded (or are
   // loading) for that user.
@@ -165,8 +177,16 @@ export function createArticleStates({ setLike, setBookmark, fetchStates, onLikeE
     const { id } = article
     return toggleFlag(bookmarked, id, (want) => setBookmark(id, want), {
       confirmed: (response) => response.bookmarked,
+      onSuccess: (response) => savedAt.set(id, response.bookmarked_at),
       onError: onBookmarkError,
     })
+  }
+
+  // When this user saved the article, as the last bookmark response said
+  // (re-saving after removing is a new bookmark, saved now). undefined if no
+  // response came yet: use the list's bookmarked_at.
+  function bookmarkedAt(id: number): string | null | undefined {
+    return savedAt.get(id)
   }
 
   // Forget the user's state (logout, or another user). Counts stay: they are
@@ -180,6 +200,29 @@ export function createArticleStates({ setLike, setBookmark, fetchStates, onLikeE
       flag.values.clear()
       flag.changedAt.clear()
     }
+    savedAt.clear()
+  }
+
+  // Take before requesting a list for seed(): icons clicked after it keep
+  // their own state when the list arrives.
+  function stamp(): number {
+    return clock
+  }
+
+  // Fill the icons from a list fetched as `user` (no request), with the same
+  // rules as a load: icons clicked since `since` (stamp()) keep their state.
+  // The ids count as loaded, so the page's useArticleStates sends nothing for
+  // them.
+  function seed(user: number, since: number, items: readonly SeedItem[]) {
+    setUser(user)
+    for (const item of items) {
+      if ((liked.changedAt.get(item.id) ?? 0) <= since) liked.values.set(item.id, item.liked)
+      if ((bookmarked.changedAt.get(item.id) ?? 0) <= since) bookmarked.values.set(item.id, item.bookmarked)
+    }
+    const unique = [...new Set(items.map((item) => item.id))].slice(0, MAX_STATE_IDS)
+    // A load in flight was for other ids (an older page): drop it.
+    latest.cancel()
+    loadedKey = `${user}:${unique.join(',')}`
   }
 
   // The liked and bookmarked state of these articles for this user: one GET
@@ -218,7 +261,7 @@ export function createArticleStates({ setLike, setBookmark, fetchStates, onLikeE
     }
   }
 
-  return { likeView, bookmarkView, toggleLike, toggleBookmark, loadStates, setUser }
+  return { likeView, bookmarkView, bookmarkedAt, toggleLike, toggleBookmark, loadStates, setUser, stamp, seed }
 }
 
 export type ArticleStates = ReturnType<typeof createArticleStates>

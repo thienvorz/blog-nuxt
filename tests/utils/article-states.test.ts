@@ -317,6 +317,85 @@ describe('loadStates', () => {
   })
 })
 
+describe('seed (a list fetched as the user, e.g. GET /me/bookmarks)', () => {
+  const saved = [
+    { id: 1, liked: true, bookmarked: true },
+    { id: 2, liked: false, bookmarked: true },
+  ]
+
+  it('fills in both icons without a request, and the same ids count as loaded', async () => {
+    const { states, fetchStates } = setup()
+    states.seed(1, states.stamp(), saved)
+    expect(states.likeView({ id: 1, likes_count: 1 }).liked).toBe(true)
+    expect(states.likeView({ id: 2, likes_count: 1 }).liked).toBe(false)
+    expect(states.bookmarkView({ id: 1 }).bookmarked).toBe(true)
+    expect(states.bookmarkView({ id: 2 }).bookmarked).toBe(true)
+
+    await states.loadStates(1, [1, 2])
+    expect(fetchStates).not.toHaveBeenCalled()
+    // Other ids (the next page) are loaded as usual.
+    await states.loadStates(1, [3])
+    expect(fetchStates).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an icon clicked after the list request started', async () => {
+    const { states, bookmarkCalls } = setup()
+    await states.loadStates(1, [8])
+    const since = states.stamp()
+    // While GET /me/bookmarks runs, the user removes article 8 elsewhere.
+    void states.toggleBookmark(article)
+    bookmarkCalls[0]!.result.resolve({ bookmarked: false, bookmarked_at: null })
+    await settle()
+    // The list (older than the click) still has it.
+    states.seed(1, since, [{ id: 8, liked: true, bookmarked: true }])
+    expect(states.bookmarkView(article).bookmarked).toBe(false)
+    // The heart wasn't clicked: the list fills it in.
+    expect(states.likeView(article).liked).toBe(true)
+  })
+
+  it('drops a load in flight for other ids, and starts over for another user', async () => {
+    const load = deferred<ArticleStatesResponse>()
+    const { states } = setup({ fetchStates: () => load.promise })
+    const loading = states.loadStates(1, [5])
+    states.seed(1, states.stamp(), saved)
+    load.resolve(answer([5], [5]))
+    await loading
+    expect(states.likeView({ id: 5, likes_count: 0 }).liked).toBe(false)
+
+    states.seed(2, states.stamp(), [{ id: 3, liked: false, bookmarked: true }])
+    expect(states.bookmarkView({ id: 1 }).bookmarked).toBe(false)
+    expect(states.bookmarkView({ id: 3 }).bookmarked).toBe(true)
+  })
+})
+
+describe('bookmarkedAt', () => {
+  it('is unknown until a bookmark response, then follows it', async () => {
+    const { states, bookmarkCalls } = setup()
+    expect(states.bookmarkedAt(8)).toBeUndefined()
+    const save = states.toggleBookmark(article)
+    bookmarkCalls[0]!.result.resolve({ bookmarked: true, bookmarked_at: SAVED_AT })
+    await save
+    expect(states.bookmarkedAt(8)).toBe(SAVED_AT)
+    const remove = states.toggleBookmark(article)
+    bookmarkCalls[1]!.result.resolve({ bookmarked: false, bookmarked_at: null })
+    await remove
+    expect(states.bookmarkedAt(8)).toBeNull()
+  })
+
+  it('is not changed by a failed request, and is forgotten on logout', async () => {
+    const { states, bookmarkCalls } = setup()
+    const save = states.toggleBookmark(article)
+    bookmarkCalls[0]!.result.resolve({ bookmarked: true, bookmarked_at: SAVED_AT })
+    await save
+    const remove = states.toggleBookmark(article)
+    bookmarkCalls[1]!.result.reject(new Error('502'))
+    await remove
+    expect(states.bookmarkedAt(8)).toBe(SAVED_AT)
+    states.setUser(1)
+    expect(states.bookmarkedAt(8)).toBeUndefined()
+  })
+})
+
 describe('watchArticleStates', () => {
   // A list page: the user (null = guest or unknown) and the ids shown (null
   // while the list loads).

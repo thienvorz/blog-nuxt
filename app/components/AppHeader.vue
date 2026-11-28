@@ -81,6 +81,9 @@ function onMenuClick({ key }: { key: string | number }) {
             <a-menu-item key="new-article">
               <NuxtLink to="/articles/new">New article</NuxtLink>
             </a-menu-item>
+            <a-menu-item key="saved">
+              <NuxtLink to="/me/bookmarks">Saved articles</NuxtLink>
+            </a-menu-item>
             <a-menu-item key="me">
               <NuxtLink to="/me">My profile</NuxtLink>
             </a-menu-item>

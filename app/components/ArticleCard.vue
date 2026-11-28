@@ -21,11 +21,26 @@ const props = withDefaults(
     highlight?: string
     // The title's heading level, one below the list's heading.
     headingLevel?: 2 | 3 | 4
+    // Saved articles page: when the user saved it (bookmarked_at). The footer
+    // then says "Saved <time>", or, once the bookmark is removed, "Removed
+    // from saved · Undo" with the card dimmed, until the page loads again.
+    savedAt?: string
   }>(),
-  { highlight: undefined, headingLevel: 3 },
+  { highlight: undefined, headingLevel: 3, savedAt: undefined },
 )
 
 const themeVars = useThemeVars()
+const states = useArticleStatesStore()
+
+const savedList = computed(() => props.savedAt !== undefined)
+const bookmark = computed(() => states.bookmarkView(props.article))
+const removed = computed(() => savedList.value && !bookmark.value.bookmarked)
+// Undo saves it again: a new bookmark, so its time is the response's.
+const savedTime = computed(() => states.bookmarkedAt(props.article.id) ?? props.savedAt ?? '')
+
+function undo() {
+  if (removed.value) states.toggleBookmark(props.article)
+}
 
 const href = computed(() => articlePath(props.article))
 const headingTag = computed(() => `h${props.headingLevel}`)
@@ -43,7 +58,7 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
 </script>
 
 <template>
-  <article class="card" :style="themeVars">
+  <article class="card" :class="{ 'card-removed': removed }" :style="themeVars">
     <div class="card-body">
       <div class="card-meta">
         <template v-if="!hideAuthor">
@@ -72,7 +87,18 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
           <template #icon><LockOutlined /></template>
           Private
         </a-tag>
-        <BookmarkButton :article="article" class="card-raised card-bookmark" />
+        <span class="card-end">
+          <span v-if="savedList" class="card-raised card-saved" aria-live="polite">
+            <template v-if="removed">
+              Removed from saved<span aria-hidden="true"> · </span>
+              <a-button type="link" size="small" class="card-undo" :disabled="bookmark.pending" @click.prevent.stop="undo">
+                Undo
+              </a-button>
+            </template>
+            <template v-else>Saved <RelativeTime :iso="savedTime" /></template>
+          </span>
+          <BookmarkButton :article="article" class="card-raised" />
+        </span>
       </div>
     </div>
 
@@ -193,8 +219,30 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
   /* Buttons have their own padding: line their icons up with the text. */
   margin: var(--token-margin-sm) -4px 0 -6px;
 }
-.card-bookmark {
+/* The bookmark (and on the Saved page its note) apart, at the right end. */
+.card-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--token-margin-xxs);
   margin-inline-start: auto;
+  min-width: 0;
+}
+.card-saved {
+  color: var(--token-color-text-tertiary);
+  font-size: var(--token-font-size-sm);
+  white-space: nowrap;
+}
+.card-undo {
+  height: auto;
+  padding: 0 2px;
+  font-size: inherit;
+}
+/* Removed on the Saved page: dimmed until the next load, Undo stays clear. */
+.card-removed .card-meta,
+.card-removed .card-title,
+.card-removed .card-excerpt,
+.card-removed .card-cover {
+  opacity: 0.45;
 }
 .card-tag {
   margin-inline: var(--token-margin-xs) 0;

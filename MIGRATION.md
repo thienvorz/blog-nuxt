@@ -1,7 +1,7 @@
 # Migration handoff: Nuxt blog on Cloudflare Workers
 
 Nuxt 4 SSR frontend for the Rails JSON API in `D:\ROR\blog` (read-only for us).
-Steps 1–6, search, likes and slug URLs done (slugs: branch `feature/article-slugs`). **Deployed** to
+Steps 1–6, search, likes, slug URLs and bookmarks done (bookmarks: branch `feature/article-bookmarks`, not pushed). **Deployed** to
 https://blog-nuxt.thienvovinpro123.workers.dev, Rails on Render: see `DEPLOY.md`. New features are built from
 scratch against the API. If the API needs a change: stop and write a separate prompt.
 
@@ -29,6 +29,8 @@ token (`WWW-Authenticate: Bearer`), 403 = not allowed (or bad Origin), 404 = not
 | POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?}}` → 201 Comment |
 | DELETE | `/articles/:id/comments/:cid` | Bearer | article's author only → 204 |
 | POST / DELETE | `/articles/:id/like` | Bearer | no body → 200 `{liked, likes_count}`; idempotent; 404 = article you can't see (also your own private/archived) |
+| POST / DELETE | `/articles/:id/bookmark` | Bearer | no body → 200 `{bookmarked, bookmarked_at}` (`null` after DELETE); idempotent, re-saving keeps the first `bookmarked_at`; 404 = article you can't see |
+| GET | `/me/bookmarks` | Bearer | `?page&per_page` → `{articles: (ListItem + bookmarked_at)[], meta}`, newest saved first |
 | GET | `/me/article_states?article_ids=1,2,3` | Bearer | → `{liked_article_ids, bookmarked_article_ids}` (request order, no duplicates; unknown/invisible ids left out; max 100 distinct ids, else 400; `article_ids=` → `[]`). The frontend's only per-page state fetch |
 | GET | `/me/likes?article_ids=1,2,3` | Bearer | → `{liked_article_ids}`, same rules. Still works; no longer used by the frontend |
 
@@ -48,6 +50,13 @@ state you want) and answer the current total, other users' likes included. `comm
 **public comments only** (the article's author sees the same number). `liked_by_me` is always `false`
 for guests, so it is `false` in everything SSR renders; the frontend takes the liked state from
 `GET /me/article_states` instead. Deleting a user or an article deletes its likes.
+
+**Bookmarks** (Rails README "Bookmarks"): "save for later", **private**: no count, no `bookmarked_by_me` in article
+JSON, other users never see them. SSR stays guest; the icon state comes from `/me/article_states`, the bookmark
+responses and the Saved list. `/me/bookmarks` leaves out articles another author made private/archived (the bookmark is
+kept and returns if the article is public again; removing it meanwhile is a 404); your own private/archived articles
+stay. DELETE removes the row, so saving again later is a new bookmark with a new `bookmarked_at`. Deleting a user or an
+article deletes its bookmarks.
 
 **Pagination:** `page` (≥1), `per_page` (default 10, max 100) → `meta { page, per_page, total_count, total_pages }`.
 
@@ -147,8 +156,9 @@ app/
   pages/me/index.vue      own account (middleware 'auth'): ProfileForm, Security card (link to
                             the password page, "Log out everywhere" with Popconfirm)
   pages/me/password.vue   password change (middleware 'auth'), success panel
+  pages/me/bookmarks.vue  Saved articles (middleware 'auth'): fetched on the client, URL pagination, keep-with-Undo
   pages/users/[username].vue  SSR public profile + SEO, 404, 301 to the real username case
-  components/  AppHeader (search, guest buttons / avatar menu: New article, My profile, Public profile,
+  components/  AppHeader (search, guest buttons / avatar menu: New article, Saved articles, My profile, Public profile,
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount,
@@ -160,7 +170,7 @@ app/
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
   stores/article-states.ts  hearts + bookmarks (utils/article-states.ts with $api): likeView, bookmarkView,
-                  toggleLike, toggleBookmark, loadStates, setUser
+                  bookmarkedAt, toggleLike, toggleBookmark, loadStates, setUser, stamp, seed
   stores/auth.ts  status, user, isLoggedIn, getAccessToken(), refresh(), login, signup, logout,
                   changePassword, logoutEverywhere, setSession, setUser, clear, isAuthor(id)
   types/       API shapes
@@ -173,7 +183,7 @@ app/
                profileFormData), format (formatDate, formatMonth, formatRelative), theme (appTheme), search (normalizeSearchQuery,
                routeSearchQuery, articleListQuery, searchInputQuery), highlight (highlightSegments,
                snippetAround), latest-request (createLatestRequest), article-states (createArticleStates,
-               watchArticleStates), article-path (articleIdFromParam, articlePath, articleRedirectPath)
+               watchArticleStates), login-gate (createLoginGate), article-path (articleIdFromParam, articlePath, articleRedirectPath)
 server/utils/rails-proxy.ts        proxyToRails(): the proxy in plain fetch (+ utils/rails-target.ts)
 server/worker-entry.ts             production Worker entry: assets, then the proxy (streams), then Nitro
 server/middleware/rails-proxy.ts   the same proxy for `npm run dev` and SSR's in-process calls
@@ -299,6 +309,24 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     article is fetched again with a different `likes_count`, the fresh value wins.
   - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted`; the page
     adds/removes 1 only for public comments (new comments are always public), never below 0.
+- **Saved articles** (`pages/me/bookmarks.vue`, header menu "Saved articles"):
+  - `middleware: 'auth'`; SSR and hydration render skeleton cards (the server is a guest). The list is fetched on the
+    client with `$api` once the user is known, and again on another page, page size or user (`createLatestRequest`: a
+    late response for an older page is dropped). URL pagination (`UrlPagination`, `useListLoading`), `noindex`.
+  - No `/me/article_states` for it: the list was fetched as the user, so `seed(user, since, items)` fills the hearts
+    (`liked_by_me`) and the bookmarks (all saved) and marks the ids as loaded. `since = stamp()` is taken before the
+    request, so an icon clicked while the list loads keeps its own state, as with a load. This is the only place
+    `liked_by_me` is used.
+  - Cards (`ArticleCardList saved-list` → `ArticleCard :saved-at`) show "Saved <RelativeTime>" next to the bookmark
+    at the right end of the footer. **Removing a bookmark keeps the card until the next load** (decision): dimmed,
+    "Removed from saved · Undo" (`aria-live`). Undo (or the icon) saves it again: a new bookmark, so the note shows the
+    response's time (`bookmarkedAt`) and it moves to the top on the next load. "Removed" is just
+    `bookmarkView().bookmarked === false`, so un-saving on the detail page and going back shows it too (the page
+    remounts and reloads, so it is gone).
+  - The count under the heading is `total_count` minus the cards removed on this page. A page that is past the end on
+    the next load (its last articles removed) goes to the last page (`lastPageRedirect`, replace); nothing left → the
+    empty state ("No saved articles yet", Browse articles). Known limit: after removals on page 1, page 2 can skip an
+    item that slid up to page 1 (offset pagination).
 - **Slugs in article URLs** (`utils/article-path.ts`, tested):
   - Article pages are `/articles/<path_param>` (`/articles/4-nuxt-and-vuejs`), edit pages `/articles/<path_param>/edit`.
     Every link goes through `articlePath(article)`: ArticleCard (title and `#comments`), the detail page's comment
@@ -441,27 +469,22 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       with `#comments` (scrolled there), guest still 404. **Not checked:** on production (not pushed yet),
       Safari/Firefox.
 
-- [ ] **To do: bookmarks** ("save for later" + a "Saved articles" page). The Rails side is done and **deployed on
-      Render**. Frontend on branch `feature/article-bookmarks`: step 1 done (hearts load from `/me/article_states`, the
-      store holds bookmarks too; checked: typecheck, Vitest, headless Edge against `npm run dev` + local Rails at 1280
-      and 390 px, one request per page across login / reload / pagination / detail / profile, logout clears without a
-      request, no hydration warnings). Step 2 done (BookmarkButton on cards and the detail page; checked: typecheck, Vitest
-      incl. the login gate, headless Edge at 1280 and 390 px: SSR HTML all "not saved", guest → /login, double click =
-      one POST, no navigation from a card, heart untouched, kept after reload, detail page, mocked 404 and 500 roll back
-      with the message, logout clears without a request, position in the footer/row, no hydration warnings or
-      overflow). Step 3 (Saved articles page) to do. Contract in the
-      Rails README "Bookmarks":
-      - `POST` / `DELETE /articles/:id/bookmark` (Bearer, `:id` = `5` or `5-<slug>`): idempotent, 200
-        `{ bookmarked, bookmarked_at }` (`null` after DELETE). Re-saving keeps the original `bookmarked_at`.
-        404 for an article you can't see.
-      - `GET /me/bookmarks?page&per_page` (Bearer): `{ articles: (ListItem + bookmarked_at)[], meta }`, newest saved first.
-        Articles another author made private/archived are left out (the bookmark is kept and returns if the article is
-        public again; removing it meanwhile is a 404). Your own private/archived articles stay.
-      - `GET /me/article_states?article_ids=` (Bearer): `{ liked_article_ids, bookmarked_article_ids }`, same rules and
-        400s as `/me/likes`. The frontend uses it for the per-page state fetch (one request for hearts and bookmark
-        icons) since step 1; `/me/likes` keeps working but is no longer called.
-      - Private: no count and no `bookmarked_by_me` in article JSON; SSR stays guest and the icon state comes only from
-        `/me/article_states` (and from the bookmark responses).
+- [x] Bookmarks (branch `feature/article-bookmarks`; Rails side live on Render): "save for later" button on cards and
+      the detail page, Saved articles page `/me/bookmarks` with keep-with-Undo, hearts and bookmarks from one
+      `GET /me/article_states` per page (see "Likes and counts" and "Saved articles" above). Checked: typecheck, Vitest
+      (article states: both flags from one load, per-flag pending and click-during-load, logout, stale responses, seed,
+      bookmarkedAt; login gate). Headless Edge against `npm run dev` + local Rails at 1280 and 390 px, no hydration
+      warnings or horizontal overflow (104 checks in three runs):
+      - States: one `/me/article_states` per page across login / reload / pagination / detail / profile, none for guests,
+        logout clears without a request.
+      - Button: SSR HTML all "not saved", guest → `/login?redirect=`, double click = one POST, a card click doesn't open
+        the article, heart untouched, kept after reload, mocked 404 / 500 roll back with the message, at the right end.
+      - Saved page: SSR skeleton + noindex, guest → login → back, empty state, header item, newest first, hearts from
+        `liked_by_me` with no `/me/article_states`, remove → dimmed + Undo + count, Undo → "Saved just now", reload past
+        the end → last page, all removed → reload → empty state, a slow older page response is dropped, un-saved on the
+        detail page → gone on return, logout from the page.
+      **Not checked:** `npm run preview` (workerd), against Render, Safari/Firefox, an article another author made
+      private after it was saved (Rails hides it; the frontend has no special case).
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
