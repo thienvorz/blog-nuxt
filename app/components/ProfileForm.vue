@@ -9,6 +9,8 @@ import type { User } from '~/types'
 // (utils/profile.ts): username, email, avatar (new / remove). The API's user
 // replaces the store's (auth.setUser), so the header updates too. 422 errors
 // go next to their fields, including the avatar's; anything else above.
+// A new email address comes back unverified (Rails emails it a link): the
+// form then says so until the alert is closed.
 const props = defineProps<{ user: User }>()
 
 const auth = useAuthStore()
@@ -54,6 +56,8 @@ function resetFrom(user: User) {
 }
 
 const submitting = ref(false)
+// The new address a verification link was sent to, after an email change.
+const verificationSentTo = ref<string | null>(null)
 
 async function onSubmit() {
   if (avatarError.value) return
@@ -69,8 +73,11 @@ async function onSubmit() {
         remove_avatar: form.remove_avatar,
       }),
     })
+    // props.user is the store's user: compare before replacing it.
+    const emailChanged = user.email !== props.user.email
     auth.setUser(user)
     resetFrom(user)
+    if (emailChanged) verificationSentTo.value = user.email_verified_at === null ? user.email : null
     message.success('Your profile was saved.')
   } catch (error) {
     serverErrors.set(error)
@@ -87,6 +94,19 @@ function discard() {
 
 <template>
   <a-alert v-if="serverErrors.form.length > 0" type="error" show-icon :message="serverErrors.form.join(' ')" class="profile-alert" />
+  <a-alert
+    v-if="verificationSentTo"
+    type="info"
+    show-icon
+    closable
+    class="profile-alert"
+    @close="verificationSentTo = null"
+  >
+    <template #message>
+      We sent a verification link to <strong class="profile-email">{{ verificationSentTo }}</strong>.
+    </template>
+    <template #description>Open it to verify your new address. Until then you can't write articles or comments.</template>
+  </a-alert>
 
   <a-form ref="formRef" name="profile" layout="vertical" :model="form" :rules="rules" @finish="onSubmit">
     <!-- No `name`: the file is not validated by the form's rules. -->
@@ -124,6 +144,9 @@ function discard() {
 <style scoped>
 .profile-alert {
   margin-bottom: 16px;
+}
+.profile-email {
+  overflow-wrap: anywhere;
 }
 .profile-actions {
   display: flex;

@@ -33,6 +33,21 @@ describe('formErrors', () => {
   })
 })
 
+describe('the unverified-email 403', () => {
+  const error = {
+    statusCode: 403,
+    data: { errors: { email_verification: ['Verify your email address to create articles and comments'] } },
+  }
+
+  it('is shown as the sentence Rails sends, without the key', () => {
+    expect(toApiError(error).message).toBe('Verify your email address to create articles and comments')
+    expect(formErrors(error.data.errors, ['title', 'body'])).toEqual({
+      fields: {},
+      form: ['Verify your email address to create articles and comments'],
+    })
+  })
+})
+
 describe('toApiError for the auth endpoints', () => {
   it('shows a wrong login as the base message', () => {
     const error = { statusCode: 401, data: { errors: { base: ['Invalid email or password'] } } }

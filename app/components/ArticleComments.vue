@@ -24,6 +24,11 @@ import type { Comment, CommentEditParams, CommentParams, CommentThread, Comments
 // - A 404/422 because the comment is gone or now a placeholder (deleted
 //   meanwhile, by someone else too: isGoneError) shows a message and fetches
 //   the list again; forms whose comment is gone then close.
+// - An unverified email address can't post comments or replies (403): the
+//   new-comment form and the reply form show a notice with Resend instead.
+//   Their drafts live here, so they come back once the user is verified. A
+//   403 errors.email_verification anyway (stale state) is shown in the form
+//   and fetches /me again, which turns the form into the notice.
 const props = defineProps<{ articleId: number; articleUserId: number }>()
 // After a comment or reply was posted or deleted here (also "already
 // deleted": it was in the list), so the page can keep the article's
@@ -34,6 +39,7 @@ const auth = useAuthStore()
 const route = useRoute()
 const { $api } = useNuxtApp()
 const loginFirst = useLoginFirst()
+const verification = useEmailVerificationStore()
 const themeVars = useThemeVars()
 
 const commentsUrl = () => `/articles/${props.articleId}/comments`
@@ -60,7 +66,13 @@ function setComments(comments: CommentThread[]) {
 async function createComment(params: CommentParams): Promise<Comment> {
   // commenter is left out: Rails uses the username. A reply to a private
   // comment comes back private (Rails), so the response's status counts.
-  const comment = await $api<Comment>(commentsUrl(), { method: 'POST', body: { comment: params } })
+  let comment: Comment
+  try {
+    comment = await $api<Comment>(commentsUrl(), { method: 'POST', body: { comment: params } })
+  } catch (error) {
+    if (isEmailVerificationError(toApiError(error))) verification.refreshUser()
+    throw error
+  }
   const next = addComment(list.value, comment)
   if (next) setComments(next)
   else await refresh()
@@ -203,17 +215,20 @@ async function deleteComment(comment: Comment) {
       Comments<template v-if="count > 0"> ({{ count }})</template>
     </h2>
 
-    <div v-if="auth.isLoggedIn && auth.user" class="comment-new">
-      <UserAvatar :src="auth.user.avatar?.tiny" :name="auth.user.username" :size="32" />
-      <CommentForm
-        v-model:body="newBody"
-        name="new-comment"
-        submit-label="Post"
-        placeholder="Write a comment…"
-        label="Your comment"
-        :submit="postComment"
-      />
-    </div>
+    <template v-if="auth.isLoggedIn && auth.user">
+      <VerifyEmailNotice v-if="verification.unverified" action="write comments" class="comment-alert" />
+      <div v-else class="comment-new">
+        <UserAvatar :src="auth.user.avatar?.tiny" :name="auth.user.username" :size="32" />
+        <CommentForm
+          v-model:body="newBody"
+          name="new-comment"
+          submit-label="Post"
+          placeholder="Write a comment…"
+          label="Your comment"
+          :submit="postComment"
+        />
+      </div>
+    </template>
 
     <a-alert v-else-if="auth.status === 'guest'" type="info" message="Log in to write a comment." class="comment-alert">
       <template #action>
@@ -297,8 +312,10 @@ async function deleteComment(comment: Comment) {
               <NuxtLink v-else-if="replyBy.username" :to="profilePath(replyBy.username)" class="comment-replying-name">@{{ replyBy.username }}</NuxtLink>
               <span v-else class="comment-replying-name">{{ replyBy.name }}</span>
             </p>
-            <!-- Keyed by the answered comment: moving the form focuses it again, the draft stays. -->
+            <!-- The form is keyed by the answered comment: moving it focuses it again, the draft stays. -->
+            <VerifyEmailNotice v-if="verification.unverified" action="reply" closable @close="closeReply" />
             <CommentForm
+              v-else
               :key="replyTarget.commentId"
               v-model:body="replyBody"
               :name="`reply-${thread.id}`"

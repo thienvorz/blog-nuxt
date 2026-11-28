@@ -9,6 +9,8 @@ import type { Article, Status } from '~/types'
 // (utils/article-form.ts). Emits `saved` with the API's article; the page
 // navigates. Validation errors (422) go next to their fields, including
 // cover image errors; anything else (403, 404, network) above the form.
+// A 403 errors.email_verification (the user's verified state was stale)
+// adds Resend to that message and fetches /me again.
 //
 // Leaving with unsaved changes asks first (in-app navigation and closing the
 // tab).
@@ -16,6 +18,7 @@ const props = defineProps<{ article?: Article | null }>()
 const emit = defineEmits<{ saved: [article: Article] }>()
 
 const { $api } = useNuxtApp()
+const verification = useEmailVerificationStore()
 
 const initial = {
   title: props.article?.title ?? '',
@@ -51,6 +54,8 @@ const coverItemProps = computed(() =>
 
 const submitting = ref(false)
 const saved = ref(false)
+// The last submit answered 403 errors.email_verification.
+const needsVerification = ref(false)
 
 const dirty = computed(
   () =>
@@ -69,6 +74,7 @@ async function onSubmit() {
   }
   submitting.value = true
   serverErrors.reset()
+  needsVerification.value = false
   try {
     const body = articleFormData({
       title: form.title.trim(),
@@ -84,6 +90,10 @@ async function onSubmit() {
     emit('saved', article)
   } catch (error) {
     serverErrors.set(error)
+    if (isEmailVerificationError(toApiError(error))) {
+      needsVerification.value = true
+      verification.refreshUser()
+    }
     scrollToError()
   } finally {
     submitting.value = false
@@ -133,7 +143,11 @@ const cancelTo = computed(() => (props.article ? articlePath(props.article) : '/
       show-icon
       :message="serverErrors.form.join(' ')"
       class="article-form-alert"
-    />
+    >
+      <template v-if="needsVerification && verification.unverified" #description>
+        <ResendVerificationButton label="Resend the verification email" />
+      </template>
+    </a-alert>
 
     <a-form
       :name="article ? 'edit-article' : 'new-article'"

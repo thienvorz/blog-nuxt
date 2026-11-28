@@ -35,14 +35,18 @@ function humanize(field: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+// Keys whose messages are whole sentences, shown as they are: "base", and
+// the 403 "Verify your email address to create articles and comments".
+const SENTENCE_KEYS = ['base', 'email_verification']
+
 // Rails-style full messages: { title: ["can't be blank"] } -> ["Title can't be blank"].
-// "base" messages are shown as they are; { article: ["not found"] } reads
+// Sentence keys are shown as they are; { article: ["not found"] } reads
 // "Article not found".
 export function fullMessages(errors: ValidationErrors): string[] {
   const result: string[] = []
   for (const field of Object.keys(errors)) {
     for (const text of errors[field] ?? []) {
-      result.push(field === 'base' ? text : `${humanize(field)} ${text}`)
+      result.push(SENTENCE_KEYS.includes(field) ? text : `${humanize(field)} ${text}`)
     }
   }
   return result

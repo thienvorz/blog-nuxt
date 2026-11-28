@@ -2,6 +2,7 @@
   <a-layout class="app-layout">
     <AppHeader />
     <a-layout-content class="app-content">
+      <VerifyEmailBanner />
       <slot />
     </a-layout-content>
   </a-layout>
