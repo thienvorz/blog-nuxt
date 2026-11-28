@@ -149,7 +149,8 @@ app/
   pages/articles/index.vue  SSR list and search results (?q=), URL pagination, crawlable page links,
                             own search input (debounced router.replace)
   pages/articles/[id]/index.vue  SSR detail at /articles/<path_param>, Markdown, SEO, 404/503 status,
-                            301 to the current path_param; Edit + Delete (Popconfirm) for the author only
+                            301 to the current path_param; 720px reading column, "N min read"
+                            (readingMinutes), Edit + Delete (Modal.confirm) in a "…" menu for the author only
   pages/articles/new.vue, [id]/edit.vue  article form (middleware 'auth'); edit loads on the
                             client once logged in, 404 / 403 (not the author) panels
   pages/login.vue, signup.vue  forms (middleware 'guest'), back to ?redirect= afterwards
@@ -282,7 +283,7 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
 - **Likes and counts:**
   - Counts are server-rendered: `LikeButton` (heart + count) and `CommentCount` (links to
     `/articles/<path_param>#comments`) in the footer of `ArticleCard` (list, search results,
-    profile) and under the article card on the detail page. The header dropdown shows both counts as
+    profile) and in the detail page's action row (between thin dividers, under the body). The header dropdown shows both counts as
     plain text (no button: a click there picks the suggestion).
   - Liked state: `utils/article-states.ts` (plain Vue, tested; it holds the bookmark state too, one
     request for both), one instance per app in `stores/article-states.ts`, kept in closure variables (not
@@ -491,6 +492,18 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       The same 104 checks also passed against the production build in workerd (`npm run preview`) with local Rails.
       **Not checked:** against Render, Safari/Firefox, an article another author made private after it was saved
       (Rails hides it; the frontend has no special case).
+
+- [x] Article detail restyle (visual only, no API or route changes): 720px column, "← Articles" link, large h1, meta row
+      (author · date · edited · "N min read" from `readingMinutes()` in `utils/format.ts`, rendered in SSR too), Edit / Delete
+      in a "…" dropdown (Delete asks with `Modal.confirm`; a Popconfirm would close with the menu), body without a card,
+      action row between thin dividers. `MarkdownContent` prose styles (CSS only, theme tokens; `renderMarkdown` untouched):
+      headings, lists, blockquote, code blocks scrolling inside themselves, images, tables, links; the editor preview uses
+      them too. Comments: no "Comment as …" label (aria-label instead), 2-row textarea, right-aligned Post disabled while
+      blank, own list markup instead of `a-comment` (bold author in the text color). Checked: typecheck, Vitest
+      (readingMinutes). Headless Edge against `npm run dev` + local Rails at 1280 and 390 px, guest and author, on a dev
+      article with h2/h3, nested lists, quote, long code block, image, table and a long comment: no horizontal overflow,
+      no hydration warnings, the code block scrolls inside itself, the "…" menu closes when Delete opens the confirm, Cancel
+      stays on the page, Post enabled only with text. **Not checked:** `npm run preview`, Safari/Firefox, dark mode (none yet).
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatRelative } from '../../app/utils/format'
+import { formatRelative, readingMinutes } from '../../app/utils/format'
 
 const NOW = Date.parse('2026-11-27T12:00:00Z')
 
@@ -42,5 +42,33 @@ describe('formatRelative', () => {
 
   it('returns an invalid date unchanged', () => {
     expect(formatRelative('not a date', NOW)).toBe('not a date')
+  })
+})
+
+describe('readingMinutes', () => {
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ')
+
+  it('is at least one minute, also for an empty body', () => {
+    expect(readingMinutes('')).toBe(1)
+    expect(readingMinutes(null)).toBe(1)
+    expect(readingMinutes('Hello')).toBe(1)
+  })
+
+  it('rounds up at 200 words a minute', () => {
+    expect(readingMinutes(words(200))).toBe(1)
+    expect(readingMinutes(words(201))).toBe(2)
+    expect(readingMinutes(words(1000))).toBe(5)
+  })
+
+  it('ignores Markdown syntax and link or image targets', () => {
+    expect(readingMinutes(`## Title\n\n- [link text](https://example.com/a/b/c "t") ![alt](https://x.io/i.png)\n> ${words(199)}`)).toBe(2)
+    expect(readingMinutes(`# ${'* - > | --- ``` '.repeat(300)}`)).toBe(1)
+    const urls = Array.from({ length: 300 }, () => 'https://example.com/some/long/path').join(' ')
+    expect(readingMinutes(urls)).toBe(1)
+  })
+
+  it('counts contractions and non-Latin words as one word each', () => {
+    expect(readingMinutes(Array.from({ length: 200 }, () => "don't").join(' '))).toBe(1)
+    expect(readingMinutes(Array.from({ length: 201 }, () => 'việt').join(' '))).toBe(2)
   })
 })

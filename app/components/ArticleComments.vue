@@ -43,6 +43,9 @@ const form = reactive({ body: '' })
 const serverErrors = useServerErrors(form, ['body'] as const)
 const rules: Record<string, Rule[]> = { body: [ruleFrom('Comment', validateCommentBody)] }
 const posting = ref(false)
+const canPost = computed(() => form.body.trim() !== '')
+
+const themeVars = useThemeVars()
 
 async function postComment() {
   posting.value = true
@@ -95,34 +98,35 @@ async function deleteComment(comment: Comment) {
 </script>
 
 <template>
-  <section id="comments" class="comments" aria-labelledby="comments-title">
-    <a-typography-title id="comments-title" :level="3">
+  <section id="comments" class="comments" :style="themeVars" aria-labelledby="comments-title">
+    <h2 id="comments-title" class="comments-title">
       Comments<template v-if="comments.length > 0"> ({{ comments.length }})</template>
-    </a-typography-title>
+    </h2>
 
-    <a-card v-if="auth.isLoggedIn && auth.user" size="small" class="comment-new">
-      <div class="comment-new-row">
-        <UserAvatar :src="auth.user.avatar?.tiny" :name="auth.user.username" :size="32" />
-        <a-form ref="formRef" name="new-comment" layout="vertical" :model="form" :rules="rules" class="comment-new-form" @finish="postComment">
-          <a-alert
-            v-if="serverErrors.form.length > 0"
-            type="error"
-            show-icon
-            :message="serverErrors.form.join(' ')"
-            class="comment-alert"
+    <div v-if="auth.isLoggedIn && auth.user" class="comment-new">
+      <UserAvatar :src="auth.user.avatar?.tiny" :name="auth.user.username" :size="32" />
+      <a-form ref="formRef" name="new-comment" layout="vertical" :model="form" :rules="rules" class="comment-new-form" @finish="postComment">
+        <a-alert
+          v-if="serverErrors.form.length > 0"
+          type="error"
+          show-icon
+          :message="serverErrors.form.join(' ')"
+          class="comment-alert"
+        />
+        <a-form-item name="body" class="comment-new-item" v-bind="serverErrors.itemProps('body')">
+          <a-textarea
+            v-model:value="form.body"
+            :auto-size="{ minRows: 2, maxRows: 10 }"
+            placeholder="Write a comment…"
+            aria-label="Your comment"
+            :disabled="posting"
           />
-          <a-form-item name="body" :label="`Comment as ${auth.user.username}`" v-bind="serverErrors.itemProps('body')">
-            <a-textarea
-              v-model:value="form.body"
-              :auto-size="{ minRows: 3, maxRows: 12 }"
-              placeholder="Write a comment (plain text)…"
-              :disabled="posting"
-            />
-          </a-form-item>
-          <a-button type="primary" html-type="submit" :loading="posting">Post comment</a-button>
-        </a-form>
-      </div>
-    </a-card>
+        </a-form-item>
+        <div class="comment-new-actions">
+          <a-button type="primary" html-type="submit" :loading="posting" :disabled="!canPost">Post</a-button>
+        </div>
+      </a-form>
+    </div>
 
     <a-alert v-else-if="auth.status === 'guest'" type="info" message="Log in to write a comment." class="comment-alert">
       <template #action>
@@ -141,42 +145,39 @@ async function deleteComment(comment: Comment) {
       :data-source="comments"
       :loading="status === 'pending' && !data"
       :locale="{ emptyText: 'No comments yet.' }"
+      :split="false"
+      class="comment-list"
     >
       <template #renderItem="{ item }">
-        <a-list-item :key="item.id">
-          <a-comment class="comment">
-            <template #avatar>
-              <UserAvatar :src="commentBy(item).avatarUrl" :name="commentBy(item).name" :size="32" />
-            </template>
-            <template #author>
+        <a-list-item :key="item.id" class="comment">
+          <UserAvatar :src="commentBy(item).avatarUrl" :name="commentBy(item).name" :size="32" class="comment-avatar" />
+          <div class="comment-main">
+            <div class="comment-meta">
               <NuxtLink v-if="commentBy(item).username" :to="profilePath(commentBy(item).username!)" class="comment-author">
                 {{ commentBy(item).name }}
               </NuxtLink>
               <span v-else class="comment-author">{{ commentBy(item).name }}</span>
               <!-- Only the article's author is ever sent non-public comments. -->
               <StatusTag v-if="item.status !== 'public'" :status="item.status" class="comment-tag" />
-            </template>
-            <template #datetime>
-              <LocalTime :iso="item.created_at" />
-            </template>
-            <template #content>
-              <!-- Plain text: interpolation escapes it; line breaks kept by CSS. -->
-              <p class="comment-body">{{ item.body }}</p>
-            </template>
-            <template v-if="isArticleAuthor" #actions>
+              <span aria-hidden="true">·</span>
+              <LocalTime :iso="item.created_at" class="comment-time" />
               <a-popconfirm
+                v-if="isArticleAuthor"
                 title="Delete this comment?"
                 description="This cannot be undone."
                 ok-text="Delete"
                 :ok-button-props="{ danger: true, loading: deletingId === item.id }"
+                placement="topRight"
                 @confirm="deleteComment(item)"
               >
                 <a-button type="link" size="small" danger :loading="deletingId === item.id" class="comment-delete">
                   Delete
                 </a-button>
               </a-popconfirm>
-            </template>
-          </a-comment>
+            </div>
+            <!-- Plain text: interpolation escapes it; line breaks kept by CSS. -->
+            <p class="comment-body">{{ item.body }}</p>
+          </div>
         </a-list-item>
       </template>
     </a-list>
@@ -185,41 +186,90 @@ async function deleteComment(comment: Comment) {
 
 <style scoped>
 .comments {
-  margin-top: 32px;
+  margin-top: 40px;
 }
+.comments-title {
+  margin: 0 0 var(--token-margin);
+  color: var(--token-color-text);
+  font-size: var(--token-font-size-title);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+/* New comment: avatar, a compact textarea, Post on the right. */
 .comment-new {
-  margin-bottom: 16px;
-}
-.comment-new-row {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--token-margin-sm);
+  margin-bottom: var(--token-padding-lg);
 }
 .comment-new-form {
   flex: 1;
   min-width: 0;
 }
+.comment-new-item {
+  margin-bottom: var(--token-margin-xs);
+}
+.comment-new-actions {
+  display: flex;
+  justify-content: flex-end;
+}
 .comment-alert {
-  margin-bottom: 16px;
+  margin-bottom: var(--token-margin);
 }
-.comment {
-  width: 100%;
+
+/* The list: avatar, "author · time", body; a thin line between comments. */
+.comment-list :deep(.ant-list-item) {
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--token-margin-sm);
+  padding: var(--token-margin) 0;
+  border-top: 1px solid var(--token-color-border);
 }
-.comment :deep(.ant-comment-inner) {
-  padding: 0;
+.comment-avatar {
+  flex: none;
+}
+.comment-main {
+  flex: 1;
+  min-width: 0;
+}
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--token-margin-xs);
+  margin-bottom: var(--token-margin-xxs);
+  color: var(--token-color-text-tertiary);
+  font-size: var(--token-font-size-sm);
+  line-height: 22px;
 }
 .comment-author {
-  font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--token-color-text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.comment-author:hover,
+a.comment-author:focus-visible {
+  color: var(--token-color-primary);
 }
 .comment-tag {
-  margin-left: 8px;
+  margin: 0;
+}
+.comment-delete {
+  height: auto;
+  margin-inline-start: auto;
+  padding: 0;
+  font-size: inherit;
 }
 .comment-body {
   margin: 0;
+  color: var(--token-color-text);
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.comment-delete {
-  padding: 0;
 }
 </style>

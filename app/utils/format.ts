@@ -43,3 +43,16 @@ export function formatDate(iso: string, mode: 'utc' | 'local' = 'local'): string
   if (mode === 'utc') return `${utcFormat.format(date)} UTC`
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
+
+const WORDS_PER_MINUTE = 200
+// Link and image targets are not read: "[text](https://…)" keeps only "text".
+const MARKDOWN_URLS = /\]\([^)\s]*(?:\s+"[^"]*")?\)|<https?:[^>\s]+>|https?:\/\/\S+/g
+const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+
+// "4 min read" for an article body (Markdown source), at 200 words a minute,
+// at least 1. Code counts too: it takes time to read. Deterministic, so the
+// server and the hydrating client agree.
+export function readingMinutes(source: string | null | undefined): number {
+  const words = (source ?? '').replace(MARKDOWN_URLS, ' ').match(WORD)?.length ?? 0
+  return Math.max(1, Math.ceil(words / WORDS_PER_MINUTE))
+}

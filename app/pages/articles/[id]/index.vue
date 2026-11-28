@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { DeleteOutlined, EditOutlined } from '@ant-design/icons-vue'
-import { message } from 'ant-design-vue'
+import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, MoreOutlined } from '@ant-design/icons-vue'
+import { message, Modal } from 'ant-design-vue'
 
 import type { Article, Comment } from '~/types'
 
@@ -100,14 +100,35 @@ usePageSeo(() => {
   }
 })
 
-// Edit and Delete, for the author only. auth.user is null during SSR and
-// hydration, so the buttons appear only after the session is known.
+const minutes = computed(() => (article.value ? readingMinutes(article.value.body) : 1))
+
+const themeVars = useThemeVars()
+
+// Edit and Delete, for the author only, in the "…" menu. auth.user is null
+// during SSR and hydration, so the menu appears only after the session is known.
 const canModify = computed(() => !!article.value && auth.isAuthor(article.value.user_id))
 
 const { $api } = useNuxtApp()
 const deleting = ref(false)
 
-// DELETE /api/v1/articles/:id (after the Popconfirm), then to the list.
+// The "…" menu: Edit is a link; Delete asks first. A modal, not a
+// Popconfirm: the menu closes on click and would take a Popconfirm with it.
+const moreOpen = ref(false)
+
+function onMoreClick({ key }: { key: string | number }) {
+  moreOpen.value = false
+  if (key !== 'delete') return
+  Modal.confirm({
+    title: 'Delete this article?',
+    content: 'Its comments are deleted too. This cannot be undone.',
+    okText: 'Delete',
+    okButtonProps: { danger: true },
+    // Returning the promise keeps the OK button loading until it settles.
+    onOk: () => deleteArticle(),
+  })
+}
+
+// DELETE /api/v1/articles/:id (after the confirm), then to the list.
 async function deleteArticle() {
   if (!article.value || deleting.value) return
   deleting.value = true
@@ -128,8 +149,8 @@ async function deleteArticle() {
   }
 }
 
-// Back to the previous page of this app (keeps the list's page number),
-// otherwise to the list.
+// "← Articles": back to the previous page of this app (keeps the list's page
+// number), otherwise to the list. A real link to /articles before hydration.
 function goBack() {
   if (window.history.state?.back) useRouter().back()
   else navigateTo('/articles')
@@ -158,42 +179,48 @@ function goBack() {
     </template>
   </a-result>
 
-  <article v-else-if="article">
-    <a-page-header :title="article.title" class="article-header" @back="goBack">
-      <template v-if="article.status !== 'public'" #tags>
-        <StatusTag :status="article.status" />
-      </template>
+  <article v-else-if="article" class="article" :style="themeVars">
+    <a href="/articles" class="article-back" @click.prevent="goBack">
+      <ArrowLeftOutlined aria-hidden="true" />
+      Articles
+    </a>
 
-      <template v-if="canModify" #extra>
-        <LinkButton :to="`${articlePath(article)}/edit`">
-          <template #icon><EditOutlined /></template>
-          Edit
-        </LinkButton>
-        <a-popconfirm
-          title="Delete this article?"
-          description="Its comments are deleted too. This cannot be undone."
-          ok-text="Delete"
-          :ok-button-props="{ danger: true, loading: deleting }"
-          placement="bottomRight"
-          @confirm="deleteArticle"
-        >
-          <a-button danger :loading="deleting">
-            <template #icon><DeleteOutlined /></template>
-            Delete
+    <header class="article-header">
+      <h1 class="article-title">
+        {{ article.title }}
+        <StatusTag v-if="article.status !== 'public'" :status="article.status" class="article-tag" />
+      </h1>
+
+      <div class="article-meta">
+        <span class="article-author">
+          <UserChip :username="article.author.username" :avatar-url="article.author.avatar?.tiny" :size="32" />
+        </span>
+        <!-- Each "·" stays with the item after it when the row wraps. -->
+        <span class="article-meta-item"><span aria-hidden="true">·</span><LocalTime :iso="article.created_at" /></span>
+        <span v-if="edited" class="article-meta-item">
+          <span aria-hidden="true">·</span><span>edited <LocalTime :iso="article.updated_at" /></span>
+        </span>
+        <span class="article-meta-item"><span aria-hidden="true">·</span><span>{{ minutes }} min read</span></span>
+
+        <a-dropdown v-if="canModify" v-model:open="moreOpen" :trigger="['click']" placement="bottomRight">
+          <a-button type="text" class="article-more" aria-label="Article actions" :loading="deleting">
+            <template #icon><MoreOutlined /></template>
           </a-button>
-        </a-popconfirm>
-      </template>
-
-      <a-typography-text type="secondary" class="article-byline">
-        <UserChip :username="article.author.username" :avatar-url="article.author.avatar?.tiny" :size="32" />
-        <span aria-hidden="true">·</span>
-        <LocalTime :iso="article.created_at" />
-        <template v-if="edited">
-          <span aria-hidden="true">·</span>
-          <span>edited <LocalTime :iso="article.updated_at" /></span>
-        </template>
-      </a-typography-text>
-    </a-page-header>
+          <template #overlay>
+            <a-menu @click="onMoreClick">
+              <a-menu-item key="edit">
+                <template #icon><EditOutlined /></template>
+                <NuxtLink :to="`${articlePath(article)}/edit`">Edit</NuxtLink>
+              </a-menu-item>
+              <a-menu-item key="delete" danger :disabled="deleting">
+                <template #icon><DeleteOutlined /></template>
+                Delete
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
+      </div>
+    </header>
 
     <!-- The "detail" variant fits within 1600×900 and is never cropped. -->
     <img
@@ -212,11 +239,10 @@ function goBack() {
       class="article-alert"
     />
 
-    <a-card>
-      <MarkdownContent :source="article.body" />
-    </a-card>
+    <MarkdownContent :source="article.body" />
 
-    <div class="article-stats">
+    <!-- Heart · comments · bookmark, as on the cards. -->
+    <div class="article-actions">
       <LikeButton :article="article" size="middle" />
       <CommentCount :count="article.comments_count" :to="`${articlePath(article)}#comments`" />
       <BookmarkButton :article="article" size="middle" />
@@ -233,32 +259,104 @@ function goBack() {
 </template>
 
 <style scoped>
-.article-header {
-  padding: 0 0 16px;
+/* One centered reading column; the comments share it. Tokens as in ArticleCard. */
+.article {
+  max-width: 720px;
+  margin: 0 auto;
 }
-.article-header :deep(.ant-page-header-heading-title) {
-  white-space: normal; /* long titles wrap instead of being cut off */
-}
-.article-byline {
+
+.article-back {
   display: inline-flex;
+  align-items: center;
+  gap: var(--token-margin-xxs);
+  margin-bottom: var(--token-margin);
+  color: var(--token-color-text-tertiary);
+  font-size: var(--token-font-size-sm);
+  transition: color var(--token-motion-duration) var(--token-motion-ease);
+}
+.article-back:hover,
+.article-back:focus-visible {
+  color: var(--token-color-primary);
+}
+
+.article-header {
+  margin-bottom: var(--token-padding-lg);
+}
+.article-title {
+  margin: 0 0 var(--token-margin);
+  color: var(--token-color-text);
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.article-tag {
+  margin-inline: var(--token-margin-xs) 0;
+  vertical-align: middle;
+}
+
+.article-meta {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--token-margin-xs);
+  color: var(--token-color-text-tertiary);
+  font-size: var(--token-font-size-sm);
+  line-height: 32px;
 }
+.article-author {
+  min-width: 0;
+  max-width: 100%;
+}
+.article-meta-item {
+  display: inline-flex;
+  gap: var(--token-margin-xs);
+  white-space: nowrap;
+}
+.article-author :deep(.user-chip) {
+  color: var(--token-color-text);
+  font-weight: 600;
+}
+.article-author :deep(.user-chip:hover) {
+  color: var(--token-color-primary);
+}
+/* The "…" button at the end of the row. */
+.article-more {
+  margin-inline-start: auto;
+  color: var(--token-color-text-tertiary);
+}
+
 .article-cover {
   display: block;
   max-width: 100%; /* never upscale a small image */
   height: auto;
-  margin: 0 auto 16px;
-  border-radius: 8px;
-}
-.article-stats {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
+  margin: 0 auto var(--token-padding-lg);
+  border-radius: var(--token-radius-lg);
 }
 .article-alert {
-  margin-bottom: 16px;
+  margin-bottom: var(--token-padding-lg);
+}
+
+.article-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--token-margin-xs);
+  margin-top: 40px;
+  padding: var(--token-margin-xs) 0;
+  border-block: 1px solid var(--token-color-border);
+}
+
+@media (max-width: 767.98px) {
+  .article-title {
+    font-size: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .article-back {
+    transition: none;
+  }
 }
 </style>
