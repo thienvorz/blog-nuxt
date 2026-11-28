@@ -4,6 +4,8 @@ import { message } from 'ant-design-vue'
 
 // POST /api/v1/login. After login, back to ?redirect= (a path on this site
 // only, utils/redirect.ts), otherwise the article list.
+// ?password_reset=1: /reset-password just changed the password (and signed
+// the user out everywhere), so the page says so.
 definePageMeta({ middleware: 'guest' })
 
 usePageSeo(() => ({ title: 'Log in', path: '/login', noindex: true }))
@@ -19,6 +21,8 @@ const rules: Record<string, Rule[]> = {
   email: [ruleFrom('Email', validateEmail)],
   password: [ruleFrom('Password', (value) => (value ? null : "can't be blank"))],
 }
+
+const passwordReset = computed(() => route.query.password_reset === '1')
 
 // Keep ?redirect= when switching to the signup page.
 const signupLink = computed(() => ({ path: '/signup', query: route.query.redirect ? { redirect: route.query.redirect } : {} }))
@@ -44,6 +48,14 @@ async function onSubmit() {
       <a-typography-title :level="2">Log in</a-typography-title>
 
       <a-alert
+        v-if="passwordReset && serverErrors.form.length === 0"
+        type="success"
+        show-icon
+        message="Password changed. Log in with your new password."
+        class="auth-alert"
+      />
+
+      <a-alert
         v-if="serverErrors.form.length > 0"
         type="error"
         show-icon
@@ -59,6 +71,8 @@ async function onSubmit() {
         <a-form-item label="Password" name="password" v-bind="serverErrors.itemProps('password')">
           <a-input-password v-model:value="form.password" autocomplete="current-password" />
         </a-form-item>
+
+        <p class="auth-forgot"><NuxtLink to="/forgot-password">Forgot your password?</NuxtLink></p>
 
         <a-button type="primary" html-type="submit" block :loading="submitting">Log in</a-button>
       </a-form>
@@ -77,6 +91,10 @@ async function onSubmit() {
 }
 .auth-alert {
   margin-bottom: 16px;
+}
+.auth-forgot {
+  margin: -12px 0 16px;
+  text-align: right;
 }
 .auth-switch {
   margin: 16px 0 0;
