@@ -431,6 +431,21 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       with `#comments` (scrolled there), guest still 404. **Not checked:** on production (not pushed yet),
       Safari/Firefox.
 
+- [ ] **To do: bookmarks** ("save for later" + a "Saved articles" page). The Rails side is done on branch
+      `feature/article-bookmarks` (not pushed or deployed yet: wait for it before testing against Render). Contract in the
+      Rails README "Bookmarks":
+      - `POST` / `DELETE /articles/:id/bookmark` (Bearer, `:id` = `5` or `5-<slug>`): idempotent, 200
+        `{ bookmarked, bookmarked_at }` (`null` after DELETE). Re-saving keeps the original `bookmarked_at`.
+        404 for an article you can't see.
+      - `GET /me/bookmarks?page&per_page` (Bearer): `{ articles: (ListItem + bookmarked_at)[], meta }`, newest saved first.
+        Articles another author made private/archived are left out (the bookmark is kept and returns if the article is
+        public again; removing it meanwhile is a 404). Your own private/archived articles stay.
+      - `GET /me/article_states?article_ids=` (Bearer): `{ liked_article_ids, bookmarked_article_ids }`, same rules and
+        400s as `/me/likes`. Use it instead of `/me/likes` for the per-page state fetch (one request for hearts and
+        bookmark icons); `/me/likes` keeps working, so switch when convenient.
+      - Private: no count and no `bookmarked_by_me` in article JSON; SSR stays guest and the icon state comes only from
+        `/me/article_states` (and from the bookmark responses).
+
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
   crashed `nuxt build`, so `nitro.minify: false` (the Worker is ~360 KiB gzipped). Stop dev servers
