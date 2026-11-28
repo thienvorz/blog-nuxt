@@ -9,19 +9,27 @@ import type { Comment } from '~/types'
 //   avatar, text or actions (its replies are rendered by the parent).
 // - Reply is shown to everyone, guests and unknown auth included (the parent
 //   sends guests to the login page), so SSR and hydration render the same.
-//   Delete depends on the user, so it appears only once auth is known.
+//   Edit and Delete depend on the user, so they appear only once auth is known.
+// - "edited" comes from edited_at (set only when the text changed), never
+//   from updated_at; the tooltip shows when.
+// - While `editing`, the default slot (the parent's edit form) replaces the
+//   text and the actions.
 const props = withDefaults(
   defineProps<{
     comment: Comment
     // A reply: a smaller avatar.
     reply?: boolean
     canReply?: boolean
+    canEdit?: boolean
     canDelete?: boolean
+    editing?: boolean
     deleting?: boolean
+    // A top-level comment with replies: deleting it leaves a placeholder.
+    hasReplies?: boolean
   }>(),
-  { reply: false, canReply: false, canDelete: false, deleting: false },
+  { reply: false, canReply: false, canEdit: false, canDelete: false, editing: false, deleting: false, hasReplies: false },
 )
-const emit = defineEmits<{ reply: []; delete: [] }>()
+const emit = defineEmits<{ reply: []; edit: []; delete: [] }>()
 
 const by = computed(() => commentBy(props.comment))
 </script>
@@ -41,15 +49,24 @@ const by = computed(() => commentBy(props.comment))
         <StatusTag v-if="comment.status !== 'public'" :status="comment.status" class="comment-tag" />
         <span aria-hidden="true">·</span>
         <LocalTime :iso="comment.created_at" class="comment-time" />
+        <template v-if="comment.edited_at">
+          <span aria-hidden="true">·</span>
+          <a-tooltip>
+            <template #title>Edited <LocalTime :iso="comment.edited_at" /></template>
+            <span class="comment-edited">edited</span>
+          </a-tooltip>
+        </template>
       </div>
-      <!-- One line on purpose: white-space: pre-wrap would show template whitespace. -->
-      <p class="comment-body"><NuxtLink v-if="comment.reply_to" :to="profilePath(comment.reply_to.username)" class="comment-mention">@{{ comment.reply_to.username }}</NuxtLink>{{ comment.reply_to ? ' ' : '' }}{{ comment.body }}</p>
-      <div v-if="canReply || canDelete" class="comment-actions">
+      <!-- The edit form, or the text: on one line on purpose (white-space: pre-wrap would show template whitespace). -->
+      <slot v-if="editing" />
+      <p v-else class="comment-body"><NuxtLink v-if="comment.reply_to" :to="profilePath(comment.reply_to.username)" class="comment-mention">@{{ comment.reply_to.username }}</NuxtLink>{{ comment.reply_to ? ' ' : '' }}{{ comment.body }}</p>
+      <div v-if="!editing && (canReply || canEdit || canDelete)" class="comment-actions">
         <a-button v-if="canReply" type="link" size="small" class="comment-action" @click="emit('reply')">Reply</a-button>
+        <a-button v-if="canEdit" type="link" size="small" class="comment-action" @click="emit('edit')">Edit</a-button>
         <a-popconfirm
           v-if="canDelete"
           title="Delete this comment?"
-          description="This cannot be undone."
+          :description="hasReplies ? 'Its replies stay; the comment shows as deleted.' : 'This cannot be undone.'"
           ok-text="Delete"
           :ok-button-props="{ danger: true, loading: deleting }"
           placement="topLeft"
@@ -116,6 +133,9 @@ a.comment-author:focus-visible,
 .comment-mention {
   color: var(--token-color-primary);
   font-weight: 600;
+}
+.comment-edited {
+  cursor: default;
 }
 .comment-actions {
   display: flex;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { message } from 'ant-design-vue'
 
-import type { Comment, CommentParams, CommentThread, CommentsResponse } from '~/types'
+import type { Comment, CommentEditParams, CommentParams, CommentThread, CommentsResponse } from '~/types'
 
 // The comments under an article: GET /api/v1/articles/:id/comments returns
 // top-level comments with their replies (one level). Shown newest first,
@@ -15,11 +15,15 @@ import type { Comment, CommentParams, CommentThread, CommentsResponse } from '~/
 // - Reply on every comment and reply (not placeholders) opens one form under
 //   the thread; guests go to the login page. A reply to a reply is sent with
 //   that reply's id: Rails puts it in the same thread and sets reply_to.
-// - New comments and replies are added locally from the response. After a
-//   delete the list is fetched again: Rails decides between a placeholder and
-//   removing it (and a placeholder whose last reply goes).
-// - A 404/422 because the comment is gone (deleted meanwhile, by someone
-//   else too) shows a message and fetches the list again.
+// - Edit (the comment's author, not placeholders): an inline form in place of
+//   the text; one at a time, independent of the reply form.
+// - Delete: the comment's author or the article's author (Popconfirm).
+// - New, replied and edited comments are updated locally from the response.
+//   After a delete the list is fetched again: Rails decides between a
+//   placeholder and removing it (and a placeholder whose last reply goes).
+// - A 404/422 because the comment is gone or now a placeholder (deleted
+//   meanwhile, by someone else too: isGoneError) shows a message and fetches
+//   the list again; forms whose comment is gone then close.
 const props = defineProps<{ articleId: number; articleUserId: number }>()
 // After a comment or reply was posted or deleted here (also "already
 // deleted": it was in the list), so the page can keep the article's
@@ -40,6 +44,8 @@ const { data, error, status, refresh } = useApiFetch<CommentsResponse>(commentsU
 
 const isArticleAuthor = computed(() => auth.isAuthor(props.articleUserId))
 watch(isArticleAuthor, () => refresh())
+// null for guests and while auth is unknown (SSR, hydration): no Edit/Delete.
+const userId = computed(() => auth.user?.id ?? null)
 
 // data keeps the API's order; threads is the order shown.
 const list = computed(() => data.value?.comments ?? [])
@@ -62,15 +68,11 @@ async function createComment(params: CommentParams): Promise<Comment> {
   return comment
 }
 
-// The comment a request was about is gone or can't be answered any more:
-// 404 errors.comment (deleted, or hidden), 422 errors.parent ("has been
-// deleted": replying directly to a placeholder). Shows a message and fetches
-// the list again. Returns false for any other error.
-async function handleGone(error: unknown, text: string): Promise<boolean> {
-  const apiError = toApiError(error)
-  const gone =
-    (apiError.status === 404 && 'comment' in apiError.errors) || (apiError.status === 422 && 'parent' in apiError.errors)
-  if (!gone) return false
+// The comment a request was about is gone or changed meanwhile (isGoneError):
+// shows a message and fetches the list again. Returns false for any other
+// error, which the caller shows (in the form, or as a message).
+async function handleGone(error: unknown, action: 'reply' | 'edit' | 'delete', text: string): Promise<boolean> {
+  if (!isGoneError(toApiError(error), action)) return false
   message.warning(text)
   await refresh()
   return true
@@ -117,7 +119,7 @@ async function postReply(body: string): Promise<boolean> {
   try {
     await createComment({ body, status: 'public', parent_id: target.commentId })
   } catch (error) {
-    if (await handleGone(error, 'Your reply was not posted: that comment was deleted.')) return false
+    if (await handleGone(error, 'reply', 'Your reply was not posted: that comment was deleted.')) return false
     throw error
   }
   closeReply()
@@ -125,7 +127,54 @@ async function postReply(body: string): Promise<boolean> {
   return true
 }
 
-// Delete (article author only)
+// Edit: one at a time, in place of the comment's text.
+const editingId = ref<number | null>(null)
+const editBody = ref('')
+const editingComment = computed(() => (editingId.value === null ? undefined : findComment(list.value, editingId.value)))
+
+function closeEdit() {
+  editingId.value = null
+  editBody.value = ''
+}
+
+// After a refetch (or logout) the comment may be gone, a placeholder or not
+// the user's any more.
+watch([editingComment, userId], ([comment, id]) => {
+  if (editingId.value !== null && (!comment || !canEdit(comment, id))) closeEdit()
+})
+
+function openEdit(comment: Comment) {
+  editingId.value = comment.id
+  editBody.value = comment.body ?? ''
+}
+
+async function saveEdit(body: string): Promise<boolean> {
+  const comment = editingComment.value
+  if (!comment) return false
+  // Unchanged text: Rails would keep edited_at as it is anyway.
+  if (body === comment.body) {
+    closeEdit()
+    return true
+  }
+  let saved: Comment
+  try {
+    const params: CommentEditParams = { body }
+    saved = await $api<Comment>(`${commentsUrl()}/${comment.id}`, { method: 'PATCH', body: { comment: params } })
+  } catch (error) {
+    if (await handleGone(error, 'edit', 'Your changes were not saved: the comment was deleted.')) return false
+    throw error
+  }
+  const next = replaceComment(list.value, saved)
+  if (next) setComments(next)
+  else await refresh()
+  closeEdit()
+  message.success('Comment updated.')
+  return true
+}
+
+// Delete: the comment's author or the article's author. Rails decides what
+// remains, so the list is fetched again. comments_count follows the comment
+// as it was listed (countDelta: nothing for a placeholder).
 const deletingId = ref<number | null>(null)
 
 async function deleteComment(comment: Comment) {
@@ -136,14 +185,10 @@ async function deleteComment(comment: Comment) {
     message.success('Comment deleted.')
     await refresh()
   } catch (error) {
-    const apiError = toApiError(error)
-    if (apiError.status === 404) {
-      emit('deleted', comment)
-      message.info('This comment was already deleted.')
-      await refresh()
-    } else {
-      message.error(apiError.message)
-    }
+    // Deleted meanwhile (by its author or the article's author): it is gone
+    // either way, and was counted in the page's comments_count.
+    if (await handleGone(error, 'delete', 'This comment was already deleted.')) emit('deleted', comment)
+    else message.error(toApiError(error).message)
   } finally {
     deletingId.value = null
   }
@@ -189,11 +234,27 @@ async function deleteComment(comment: Comment) {
         <CommentItem
           :comment="thread"
           :can-reply="canReply(thread)"
-          :can-delete="isArticleAuthor && !thread.deleted"
+          :can-edit="canEdit(thread, userId)"
+          :can-delete="canDelete(thread, userId, isArticleAuthor)"
+          :editing="editingId === thread.id"
           :deleting="deletingId === thread.id"
+          :has-replies="thread.replies.length > 0"
           @reply="openReply(thread, thread)"
+          @edit="openEdit(thread)"
           @delete="deleteComment(thread)"
-        />
+        >
+          <CommentForm
+            v-model:body="editBody"
+            :name="`edit-${thread.id}`"
+            submit-label="Save"
+            placeholder="Edit your comment…"
+            label="Edit your comment"
+            cancelable
+            autofocus
+            :submit="saveEdit"
+            @cancel="closeEdit"
+          />
+        </CommentItem>
 
         <ol v-if="thread.replies.length > 0" class="comment-replies" :aria-label="`Replies to ${thread.deleted ? 'a deleted comment' : commentBy(thread).name}`">
           <li v-for="reply in thread.replies" :key="reply.id" class="comment-reply">
@@ -201,11 +262,27 @@ async function deleteComment(comment: Comment) {
               :comment="reply"
               reply
               :can-reply="canReply(reply)"
-              :can-delete="isArticleAuthor && !reply.deleted"
+              :can-edit="canEdit(reply, userId)"
+              :can-delete="canDelete(reply, userId, isArticleAuthor)"
+              :editing="editingId === reply.id"
               :deleting="deletingId === reply.id"
               @reply="openReply(thread, reply)"
+              @edit="openEdit(reply)"
               @delete="deleteComment(reply)"
-            />
+            >
+              <CommentForm
+                v-model:body="editBody"
+                :name="`edit-${reply.id}`"
+                submit-label="Save"
+                placeholder="Edit your reply…"
+                label="Edit your reply"
+                :min-rows="1"
+                cancelable
+                autofocus
+                :submit="saveEdit"
+                @cancel="closeEdit"
+              />
+            </CommentItem>
           </li>
         </ol>
 

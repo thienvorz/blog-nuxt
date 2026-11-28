@@ -1,4 +1,4 @@
-import type { Comment, CommentThread } from '~/types'
+import type { Comment, CommentThread, ValidationErrors } from '~/types'
 
 // The API lists comments oldest first (order(:created_at, :id)). Top-level
 // comments are shown newest first, replies oldest first (a conversation reads
@@ -98,6 +98,23 @@ export function canReply(comment: Comment): boolean {
 export function countDelta(change: 'added' | 'deleted', comment: Comment): -1 | 0 | 1 {
   if (comment.status !== 'public' || comment.deleted) return 0
   return change === 'added' ? 1 : -1
+}
+
+// A failed reply/edit/delete because the comment is gone or changed meanwhile
+// (deleted by someone else, or hidden): the frontend shows a message and
+// fetches the list again instead of showing the error in the form.
+// - 404 errors.comment: the comment (or the answered one) no longer exists
+//   or isn't visible. A 404 for the article itself is not this.
+// - reply, 422 errors.parent ("has been deleted"): the answered comment is
+//   now a placeholder.
+// - edit, 422 errors.base ("A deleted comment can't be edited"): the comment
+//   became a placeholder. A 422 on "body" is a form error, not this.
+export function isGoneError(error: { status: number | null; errors: ValidationErrors }, action: 'reply' | 'edit' | 'delete'): boolean {
+  if (error.status === 404) return 'comment' in error.errors
+  if (error.status !== 422) return false
+  if (action === 'reply') return 'parent' in error.errors
+  if (action === 'edit') return 'base' in error.errors && !('body' in error.errors)
+  return false
 }
 
 // Who wrote a comment. Comments of a user show that user's username (linking

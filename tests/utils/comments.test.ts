@@ -9,6 +9,7 @@ import {
   commentBy,
   countDelta,
   findComment,
+  isGoneError,
   newestFirst,
   oldestFirst,
   replaceComment,
@@ -244,6 +245,37 @@ describe('countDelta (comments_count: public, not placeholders, replies included
 
   it('0 when a placeholder is deleted again', () => {
     expect(countDelta('deleted', comment({ deleted: true, body: null }))).toBe(0)
+  })
+})
+
+describe('isGoneError (message + refetch instead of a form error)', () => {
+  const err = (status: number | null, errors: Record<string, string[]>) => ({ status, errors })
+
+  it('404 errors.comment: gone, for every action', () => {
+    for (const action of ['reply', 'edit', 'delete'] as const) {
+      expect(isGoneError(err(404, { comment: ['not found'] }), action)).toBe(true)
+    }
+  })
+
+  it('a 404 for the article is not about the comment', () => {
+    expect(isGoneError(err(404, { article: ['not found'] }), 'reply')).toBe(false)
+  })
+
+  it('reply: 422 errors.parent "has been deleted" is gone; a body 422 is a form error', () => {
+    expect(isGoneError(err(422, { parent: ['has been deleted'] }), 'reply')).toBe(true)
+    expect(isGoneError(err(422, { body: ["can't be blank"] }), 'reply')).toBe(false)
+  })
+
+  it('edit: 422 errors.base (now a placeholder) is gone; a body 422 is a form error', () => {
+    expect(isGoneError(err(422, { base: ["A deleted comment can't be edited"] }), 'edit')).toBe(true)
+    expect(isGoneError(err(422, { body: ["can't be blank"] }), 'edit')).toBe(false)
+    expect(isGoneError(err(422, { parent: ['has been deleted'] }), 'edit')).toBe(false)
+  })
+
+  it('403, 500 and network errors are not', () => {
+    expect(isGoneError(err(403, { base: ['Only the comment author can edit it'] }), 'edit')).toBe(false)
+    expect(isGoneError(err(500, {}), 'delete')).toBe(false)
+    expect(isGoneError(err(null, {}), 'reply')).toBe(false)
   })
 })
 
