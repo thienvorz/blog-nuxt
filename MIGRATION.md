@@ -567,6 +567,31 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       **Not checked:** a real Rails 422 on `body` (blank is blocked in the client; the 422 was mocked), against Render
       (Rails side not deployed), Safari/Firefox, a reply by the article's author under a private comment (Rails makes
       it private; the count rule uses the response's status, unit tested only).
+- [ ] To do: password reset + email verification. Rails side done on its branch
+      `feature/password-reset-email-verification` (**not pushed, not deployed**: production first needs an email
+      provider and `APP_URL`/`MAIL_FROM`/`MAIL_DELIVERY_METHOD` on Render; Rails README "Email delivery"). Contract
+      (Rails README "Email verification and password reset"); none of these use the cookie or need `Origin`:
+      - **User** gains `email_verified_at` (`string | null`; null = not verified). Signup users start unverified; users
+        from before the feature count as verified. `PATCH /me` with a new email makes it null again and sends a new email.
+      - **Unverified users** can log in and read, like, bookmark, edit their profile and edit/delete their own content,
+        but `POST /articles` and `POST /articles/:id/comments` (replies too) answer **403
+        `{errors:{email_verification:["Verify your email address to create articles and comments"]}}`** (after the 401
+        and 404 checks). This already affects existing pages once Rails deploys: ArticleForm shows it above the form
+        (useServerErrors); check the comment and reply forms, and consider a banner with "Resend" for unverified users.
+      - **Emails link to the frontend:** `/verify-email?token=…` (24 h) and `/reset-password?token=…` (15 min). Pages to
+        build; the token is opaque, single-use, and must not be logged or sent to analytics.
+      - `POST /email/verify` `{token}` → 204 (no login needed; the current access token can create right away, but
+        refetch `/me` for `email_verified_at`); 422 `{errors:{token:["is invalid or has expired"]}}` (also when already
+        used, or for an older address).
+      - `POST /me/email_verification` (Bearer, no body) → 202 `{message}`; 422 `{errors:{email:["is already verified"]}}`.
+      - `POST /password/forgot` `{email}` → always 202 `{message}` (same for unknown emails: show it as is, never "no
+        such account"); 400 `email` only when missing. Link it from `/login`.
+      - `POST /password/reset` `{token, password, password_confirmation}` → 204, then send the user to `/login`: every
+        session is revoked (also this browser's access token and cookie; clear the local auth state). 422 `token` (bad /
+        expired / used: offer "request a new link") or `password` / `password_confirmation` (the token stays usable).
+      - **429** `{errors:{base:["Too many requests: try again later"]}}` + `Retry-After` (seconds) on forgot (3/h per
+        email), reset and resend (3/h per user). Behind the Worker every user shares one IP, so the per-IP backstops
+        (20/15 min forgot and resend, 10/15 min reset) are site-wide.
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
