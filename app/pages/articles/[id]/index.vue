@@ -56,11 +56,12 @@ watch(
 // The heart and the bookmark: GET /me/article_states for this article once the user is known.
 useArticleStates(() => (article.value ? [article.value.id] : null))
 
-// comments_count counts public comments only. New comments are always posted
-// as public; a deleted one counts only if it was public.
-function adjustCommentsCount(comment: Comment, delta: 1 | -1) {
+// comments_count counts public comments and replies, not placeholders
+// (countDelta in utils/comments.ts has the rules).
+function adjustCommentsCount(change: 'added' | 'deleted', comment: Comment) {
   const a = article.value
-  if (!a || comment.status !== 'public') return
+  const delta = countDelta(change, comment)
+  if (!a || delta === 0) return
   article.value = { ...a, comments_count: Math.max(0, a.comments_count + delta) }
 }
 
@@ -252,8 +253,8 @@ function goBack() {
       :key="article.id"
       :article-id="article.id"
       :article-user-id="article.user_id"
-      @added="(comment) => adjustCommentsCount(comment, 1)"
-      @deleted="(comment) => adjustCommentsCount(comment, -1)"
+      @added="(comment) => adjustCommentsCount('added', comment)"
+      @deleted="(comment) => adjustCommentsCount('deleted', comment)"
     />
   </article>
 </template>

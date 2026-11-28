@@ -3,7 +3,7 @@ import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import { message } from 'ant-design-vue'
 
-import type { Comment, CommentsResponse } from '~/types'
+import type { Comment, CommentThread, CommentsResponse } from '~/types'
 
 // The comments under an article: GET /api/v1/articles/:id/comments, newest
 // first. Comments are plain text, never HTML.
@@ -33,7 +33,7 @@ watch(isArticleAuthor, () => refresh())
 const comments = computed(() => newestFirst(data.value?.comments ?? []))
 const loadError = computed(() => (error.value ? toApiError(error.value).message : null))
 
-function setComments(list: Comment[]) {
+function setComments(list: CommentThread[]) {
   data.value = { comments: list }
 }
 
@@ -56,7 +56,7 @@ async function postComment() {
       // commenter is left out: Rails uses the username.
       body: { comment: { body: form.body.trim(), status: 'public' } },
     })
-    setComments([...(data.value?.comments ?? []), comment])
+    setComments(addComment(data.value?.comments ?? [], comment) ?? data.value?.comments ?? [])
     emit('added', comment)
     form.body = ''
     formRef.value?.clearValidate()

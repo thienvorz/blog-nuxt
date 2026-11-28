@@ -1,9 +1,103 @@
-import type { Comment } from '~/types'
+import type { Comment, CommentThread } from '~/types'
 
-// The API lists comments oldest first (order(:created_at, :id)); they are
-// shown newest first. Ids break ties between equal timestamps.
-export function newestFirst(comments: readonly Comment[]): Comment[] {
+// The API lists comments oldest first (order(:created_at, :id)). Top-level
+// comments are shown newest first, replies oldest first (a conversation reads
+// downwards). Ids break ties between equal timestamps.
+export function newestFirst<T extends Comment>(comments: readonly T[]): T[] {
   return [...comments].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
+}
+
+export function oldestFirst<T extends Comment>(comments: readonly T[]): T[] {
+  return [...comments].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+}
+
+// The threads as shown: top-level comments newest first, each thread's
+// replies oldest first. The input (the API's order) is not changed.
+export function toThreads(threads: readonly CommentThread[]): CommentThread[] {
+  return newestFirst(threads).map((thread) => ({ ...thread, replies: oldestFirst(thread.replies) }))
+}
+
+// Every comment in the threads, top-level ones and replies.
+function* allComments(threads: readonly CommentThread[]): Generator<Comment> {
+  for (const thread of threads) {
+    yield thread
+    yield* thread.replies
+  }
+}
+
+export function findComment(threads: readonly CommentThread[], id: number): Comment | undefined {
+  for (const comment of allComments(threads)) if (comment.id === id) return comment
+  return undefined
+}
+
+// Adds a POST response: a top-level comment as a new thread, a reply at the
+// end of its thread (its parent_id is always the top-level comment, also for
+// a reply to a reply). A comment already listed is replaced instead. Returns
+// null when the reply's thread isn't listed (deleted meanwhile): refetch.
+export function addComment(threads: readonly CommentThread[], comment: Comment): CommentThread[] | null {
+  if (findComment(threads, comment.id)) return replaceComment(threads, comment)
+  if (comment.parent_id === null) return [...threads, { ...comment, replies: [] }]
+  if (!threads.some((thread) => thread.id === comment.parent_id)) return null
+  return threads.map((thread) =>
+    thread.id === comment.parent_id ? { ...thread, replies: [...thread.replies, comment] } : thread,
+  )
+}
+
+// Puts a PATCH response in place. It has no `replies`, so a thread keeps its
+// own. Returns null when the comment isn't listed: refetch.
+export function replaceComment(threads: readonly CommentThread[], comment: Comment): CommentThread[] | null {
+  if (!findComment(threads, comment.id)) return null
+  return threads.map((thread) => {
+    if (thread.id === comment.id) return { ...thread, ...comment, replies: thread.replies }
+    if (!thread.replies.some((reply) => reply.id === comment.id)) return thread
+    return { ...thread, replies: thread.replies.map((reply) => (reply.id === comment.id ? comment : reply)) }
+  })
+}
+
+// The "Comments (N)" heading: every comment shown with its text, replies
+// included, placeholders not. For the article's author this includes
+// non-public comments, so it can differ from the article's comments_count.
+export function visibleCount(threads: readonly CommentThread[]): number {
+  let count = 0
+  for (const comment of allComments(threads)) if (!comment.deleted) count++
+  return count
+}
+
+// Permissions, as Rails checks them (CommentsController). userId is the
+// signed-in user's id, null for guests and while auth is unknown.
+// - Edit: the comment's author only (not the article's author).
+// - Delete: the comment's author or the article's author.
+// - Placeholders have no actions: they can't be edited, replied to directly
+//   (422) or usefully deleted again (nothing changes).
+// Old comments without `author` have no user, so only the article's author
+// can delete them and nobody can edit them.
+export function isCommentAuthor(comment: Comment, userId: number | null): boolean {
+  return userId !== null && comment.author !== null && comment.author.id === userId
+}
+
+export function canEdit(comment: Comment, userId: number | null): boolean {
+  return !comment.deleted && isCommentAuthor(comment, userId)
+}
+
+export function canDelete(comment: Comment, userId: number | null, isArticleAuthor: boolean): boolean {
+  return !comment.deleted && userId !== null && (isCommentAuthor(comment, userId) || isArticleAuthor)
+}
+
+// Shown to guests too (they go to the login page), so SSR = client.
+export function canReply(comment: Comment): boolean {
+  return !comment.deleted
+}
+
+// How the article's comments_count changes (Rails counts public comments,
+// replies included, and not placeholders):
+// - added: +1 for a public comment or reply (a reply to a private comment
+//   comes back private: use the response's status);
+// - deleted: -1 when the comment was public and not already a placeholder,
+//   whether Rails removed it or kept it as a placeholder for its replies.
+//   Deleting a placeholder again changes nothing.
+export function countDelta(change: 'added' | 'deleted', comment: Comment): -1 | 0 | 1 {
+  if (comment.status !== 'public' || comment.deleted) return 0
+  return change === 'added' ? 1 : -1
 }
 
 // Who wrote a comment. Comments of a user show that user's username (linking
