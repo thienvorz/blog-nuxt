@@ -483,8 +483,9 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
         `liked_by_me` with no `/me/article_states`, remove → dimmed + Undo + count, Undo → "Saved just now", reload past
         the end → last page, all removed → reload → empty state, a slow older page response is dropped, un-saved on the
         detail page → gone on return, logout from the page.
-      **Not checked:** `npm run preview` (workerd), against Render, Safari/Firefox, an article another author made
-      private after it was saved (Rails hides it; the frontend has no special case).
+      The same 104 checks also passed against the production build in workerd (`npm run preview`) with local Rails.
+      **Not checked:** against Render, Safari/Firefox, an article another author made private after it was saved
+      (Rails hides it; the frontend has no special case).
 
 ## Gotchas and open issues
 - **Memory:** the machine is very low on memory. Nitro's terser started one worker per core and
