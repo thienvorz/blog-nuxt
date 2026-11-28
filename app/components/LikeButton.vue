@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { HeartFilled, HeartOutlined } from '@ant-design/icons-vue'
-import { until } from '@vueuse/core'
 
 import type { LikeTarget } from '~/utils/article-states'
 
@@ -13,28 +12,15 @@ import type { LikeTarget } from '~/utils/article-states'
 const props = withDefaults(defineProps<{ article: LikeTarget; size?: 'small' | 'middle' }>(), { size: 'small' })
 
 const themeVars = useThemeVars()
-const auth = useAuthStore()
 const states = useArticleStatesStore()
-const route = useRoute()
+const loginFirst = useLoginFirst()
 
 const state = computed(() => states.likeView(props.article))
 const label = computed(() => `Like (${state.value.count} ${state.value.count === 1 ? 'like' : 'likes'})`)
 
-// Right after hydration auth may not be known yet: wait for it (once).
-let waiting = false
-
+// Waits for auth right after hydration; guests go to /login (useLoginFirst).
 async function onClick() {
-  if (waiting) return
-  if (!auth.isKnown) {
-    waiting = true
-    await until(() => auth.isKnown).toBe(true)
-    waiting = false
-  }
-  if (!auth.isLoggedIn) {
-    await navigateTo(loginLocation(route.fullPath))
-    return
-  }
-  await states.toggleLike(props.article)
+  if (await loginFirst()) await states.toggleLike(props.article)
 }
 </script>
 

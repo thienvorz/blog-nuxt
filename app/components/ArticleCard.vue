@@ -9,9 +9,9 @@ import type { ArticleListItem } from '~/types'
 //
 // The whole card opens the article without nesting links: the title link's
 // ::after stretches over the card, and the author link, the time tooltip, the
-// heart and the comment link sit above it (.card-raised). Tab reaches the
-// author, the title (focus ring around the whole card), the heart and the
-// comments.
+// heart, the comment link and the bookmark sit above it (.card-raised). Tab
+// reaches the author, the title (focus ring around the whole card), the
+// heart, the comments and the bookmark.
 const props = withDefaults(
   defineProps<{
     article: ArticleListItem
@@ -62,7 +62,8 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
       <!-- Plain text from the API (Markdown already stripped): never v-html. -->
       <p v-if="article.excerpt" class="card-excerpt"><HighlightText :text="article.excerpt" :query="highlight" /></p>
 
-      <!-- Server-rendered counts; the heart's liked state comes later (useArticleStates on the page). -->
+      <!-- Server-rendered counts; the heart's and the bookmark's state come later
+           (useArticleStates on the page). The bookmark sits apart, at the right end. -->
       <div class="card-footer">
         <LikeButton :article="article" class="card-raised" />
         <CommentCount :count="article.comments_count" :to="`${href}#comments`" class="card-raised" />
@@ -71,6 +72,7 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
           <template #icon><LockOutlined /></template>
           Private
         </a-tag>
+        <BookmarkButton :article="article" class="card-raised card-bookmark" />
       </div>
     </div>
 
@@ -189,7 +191,10 @@ const showCover = computed(() => !!props.article.cover_image && !coverFailed.val
   align-items: center;
   gap: var(--token-margin-xs);
   /* Buttons have their own padding: line their icons up with the text. */
-  margin: var(--token-margin-sm) 0 0 -6px;
+  margin: var(--token-margin-sm) -4px 0 -6px;
+}
+.card-bookmark {
+  margin-inline-start: auto;
 }
 .card-tag {
   margin-inline: var(--token-margin-xs) 0;

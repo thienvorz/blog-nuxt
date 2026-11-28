@@ -152,9 +152,10 @@ app/
                Change password, Log out), HeaderSearch (live suggestions), HighlightText, LinkButton, UserAvatar, UserChip, StatusTag, LocalTime,
                ArticleCard, ArticleCardList, RelativeTime, MarkdownContent, ArticleForm, MarkdownEditor, CoverImageInput,
                UrlPagination, ArticleComments, ProfileForm, AvatarInput, LikeButton, CommentCount,
+               BookmarkButton, BookmarkIcon (static SVG ribbon: Ant has no bookmark icon),
                ServerWaking ("waking up" panel with auto-retry)
   composables/ useApiFetch, usePageSeo, useSiteUrl, useSsrStatus (+ useSsrErrorStatus), useSearchSuggestions, useArticleStates,
-               useThemeVars, useNow, useListLoading,
+               useThemeVars, useNow, useListLoading, useLoginFirst (utils/login-gate.ts),
                useServerErrors (+ ruleFrom) for Ant Design forms
   middleware/  auth.ts, guest.ts (both defer to plugins/auth.client.ts while auth is unknown)
   plugins/     api.ts ($api: Bearer, 401 → refresh → retry), auth.client.ts (refresh once after hydration)
@@ -283,10 +284,17 @@ tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
     to include private articles) only the refetched list is loaded. A late response for an older page
     is dropped (`createLatestRequest`); a heart clicked while a load runs keeps its own state.
     `liked_by_me` is ignored.
-  - Toggle: guests → `/login?redirect=<page>` (a click while auth is still unknown waits for it).
+  - Toggle: guests → `/login?redirect=<page>` (a click while auth is still unknown waits for it, more clicks
+    meanwhile are ignored: `useLoginFirst` / `createLoginGate`, shared with BookmarkButton).
     Users: optimistic heart and ±1 at once, then `likes_count` from the response; on failure roll
     back to the previous state + `message.error` (404: "no longer available"; 401 is left to `$api`).
     Clicks on a heart with a request in flight are ignored (other hearts still work).
+  - **Bookmarks** (`BookmarkButton`, icon only, no count: bookmarks are private): at the right end of the card
+    footer and of the detail page's action row (`margin-inline-start: auto`), apart from the heart and comments.
+    Same state module and the same rules as the heart (SSR/hydration "not saved", state from the page's one
+    `/me/article_states`, optimistic, rollback, pending guard, per-flag: a heart in flight doesn't block the bookmark).
+    Errors: 404 "This article is no longer available.", else "The article could not be saved / removed from your
+    saved articles: …". `aria-label="Save for later"` + `aria-pressed`; the title says what a click does.
   - Count override: the response's count is stored with the `likes_count` it was made on; when the
     article is fetched again with a different `likes_count`, the fresh value wins.
   - `comments_count` on the detail page: `ArticleComments` emits `added` / `deleted`; the page
@@ -437,7 +445,11 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
       Render**. Frontend on branch `feature/article-bookmarks`: step 1 done (hearts load from `/me/article_states`, the
       store holds bookmarks too; checked: typecheck, Vitest, headless Edge against `npm run dev` + local Rails at 1280
       and 390 px, one request per page across login / reload / pagination / detail / profile, logout clears without a
-      request, no hydration warnings). Steps 2 (bookmark button) and 3 (Saved articles page) to do. Contract in the
+      request, no hydration warnings). Step 2 done (BookmarkButton on cards and the detail page; checked: typecheck, Vitest
+      incl. the login gate, headless Edge at 1280 and 390 px: SSR HTML all "not saved", guest → /login, double click =
+      one POST, no navigation from a card, heart untouched, kept after reload, detail page, mocked 404 and 500 roll back
+      with the message, logout clears without a request, position in the footer/row, no hydration warnings or
+      overflow). Step 3 (Saved articles page) to do. Contract in the
       Rails README "Bookmarks":
       - `POST` / `DELETE /articles/:id/bookmark` (Bearer, `:id` = `5` or `5-<slug>`): idempotent, 200
         `{ bookmarked, bookmarked_at }` (`null` after DELETE). Re-saving keeps the original `bookmarked_at`.

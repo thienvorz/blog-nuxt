@@ -53,7 +53,7 @@ watch(
   },
 )
 
-// The heart: GET /me/article_states for this article once the user is known.
+// The heart and the bookmark: GET /me/article_states for this article once the user is known.
 useArticleStates(() => (article.value ? [article.value.id] : null))
 
 // comments_count counts public comments only. New comments are always posted
@@ -219,6 +219,7 @@ function goBack() {
     <div class="article-stats">
       <LikeButton :article="article" size="middle" />
       <CommentCount :count="article.comments_count" :to="`${articlePath(article)}#comments`" />
+      <BookmarkButton :article="article" size="middle" class="article-bookmark" />
     </div>
 
     <ArticleComments
@@ -256,6 +257,10 @@ function goBack() {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
+}
+/* Apart from the heart and the comments, at the right end. */
+.article-bookmark {
+  margin-inline-start: auto;
 }
 .article-alert {
   margin-bottom: 16px;
