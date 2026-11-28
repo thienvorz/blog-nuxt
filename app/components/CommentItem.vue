@@ -35,7 +35,7 @@ const by = computed(() => commentBy(props.comment))
 </script>
 
 <template>
-  <div v-if="comment.deleted" class="comment comment-placeholder" :class="{ 'comment-is-reply': reply }">
+  <div v-if="comment.deleted" class="comment comment-placeholder" :class="{ 'comment-is-reply': reply }" :data-comment-id="comment.id">
     <p class="comment-deleted">This comment was deleted</p>
   </div>
 
