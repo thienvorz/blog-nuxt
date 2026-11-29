@@ -237,6 +237,9 @@ keeps them in the dashboard: Workers & Pages → blog-nuxt → **Logs**. Rails' 
 5. Header search suggestions, Enter → results page with highlights.
 6. A private window: logged out; a private article answers 404.
 7. Delete the test article. Within 14 minutes `wrangler tail` shows a `[keep-awake] … → 200` line.
+8. `curl.exe -sI https://<site>/articles` shows `content-security-policy` with a `'nonce-…'` (new on every
+   request) and `x-frame-options: SAMEORIGIN`; the browser console shows no "violates the following Content
+   Security Policy" errors on an article, the editor and the profile form.
 
 ## Known issues
 

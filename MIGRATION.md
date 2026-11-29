@@ -222,6 +222,8 @@ server/worker-entry.ts             production Worker entry: assets, then the pro
 server/middleware/rails-proxy.ts   the same proxy for `npm run dev` and SSR's in-process calls
 server/middleware/00.require-site-url.ts   production check for NUXT_PUBLIC_SITE_URL
 server/plugins/keep-awake.ts       cron (cloudflare:scheduled) → GET /up on Rails
+server/utils/security-headers.ts   SECURITY_HEADERS (routeRules '/**'): framing, nosniff, Referrer-, Permissions-Policy
+server/plugins/content-security-policy.ts   production: per-response nonce + full CSP on SSR pages (+ utils/content-security-policy.ts)
 shared/utils/site-url.ts   parseSiteUrl     shared/utils/api-unavailable.ts   isUnavailableStatus, WAKING_UP_MESSAGE
 tests/   Vitest (markdown XSS, proxy target and proxy, site URL, ...)
 ```
@@ -673,6 +675,15 @@ Demo logins: `alice@example.com` / `bob@` / `carol@`, password `password123`.
 - **Hydration:** Ant Design `a-select` ids differ between SSR and client (`rc_select_TEST_OR_SSR`).
   Render selects after mount (see the pagination size changer) or inside `<ClientOnly>`.
 - **Router:** active-link matching ignores the query, so pagination links set `aria-current` themselves.
+- **Security headers / CSP:** every Nitro response gets `X-Frame-Options: SAMEORIGIN`, nosniff,
+  Referrer-Policy, Permissions-Policy and a `frame-ancestors 'self'` CSP (routeRules). In production,
+  SSR pages get the full CSP instead: `script-src 'self' 'nonce-…'` (no `'unsafe-inline'`/`'unsafe-eval'`),
+  `style-src 'unsafe-inline'` (Ant Design), `img-src 'self' https: data: blob:`, `object-src`/`base-uri 'none'`.
+  The nonce goes only on the `<script>` tags in Nuxt's `head`/`bodyAppend`, never on the app markup.
+  Consequences: an inline script, `onclick=` attribute, `eval`, a third-party script or a call to another
+  origin breaks in `npm run preview`/production but not in `npm run dev` (no CSP there): change
+  `server/utils/content-security-policy.ts` deliberately. Relies on SSR streaming being off and on pages
+  never being cached (the nonce is per response).
 - **Server middleware:** never throw in server middleware. Error rendering re-enters it and hangs;
   return a response instead.
 - **Workers runtime:** env vars exist only per request (`useRuntimeConfig(event)`). Nitro adds the
