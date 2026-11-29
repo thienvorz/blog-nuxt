@@ -48,6 +48,27 @@ describe('safeRedirect', () => {
     expect(safeRedirect('/articles/../me')).toBe('/me')
     expect(safeRedirect('/../../login')).toBe(DEFAULT_REDIRECT)
   })
+
+  // Dot segments are resolved after the origin check: "/..//evil.com" parses
+  // to the path "//evil.com" on our own base, which a browser reads as a
+  // protocol-relative URL to evil.com.
+  it.each([
+    '/..//evil.com',
+    '/.//evil.com',
+    '/a/..//evil.com',
+    '/../../..//evil.com/articles?x=1#y',
+    '/%2e%2e//evil.com',
+    '/./\\evil.com',
+    '/../\\evil.com',
+    '/..\\\\evil.com',
+    '/.\t/\\evil.com',
+  ])('rejects %j, which resolves to another host', (value) => {
+    expect(safeRedirect(value)).toBe(DEFAULT_REDIRECT)
+  })
+
+  it('keeps a double slash later in the path', () => {
+    expect(safeRedirect('/articles//8')).toBe('/articles//8')
+  })
 })
 
 describe('loginLocation', () => {

@@ -24,6 +24,11 @@ export function safeRedirect(value: unknown): string {
     return DEFAULT_REDIRECT
   }
   if (url.origin !== BASE) return DEFAULT_REDIRECT
+  // Dot segments are resolved after the authority is parsed, so "/..//evil.com"
+  // and "/./\evil.com" stay on BASE but end up with the path "//evil.com",
+  // which is a protocol-relative URL to evil.com once returned. (The parser
+  // has already turned "\" into "/"; checking both costs nothing.)
+  if (/^\/[/\\]/.test(url.pathname)) return DEFAULT_REDIRECT
 
   const path = url.pathname.replace(/\/+$/, '') || '/'
   if (AUTH_PAGES.includes(path.toLowerCase())) return DEFAULT_REDIRECT
