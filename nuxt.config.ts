@@ -1,6 +1,8 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 import { fileURLToPath } from 'node:url'
 
+import { SECURITY_HEADERS } from './server/utils/security-headers'
+
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
@@ -64,6 +66,12 @@ export default defineNuxtConfig({
       // falls back to the request's origin.
       siteUrl: '',
     },
+  },
+
+  // Anti-framing, nosniff, Referrer-Policy and Permissions-Policy on every
+  // page and error page (server/utils/security-headers.ts).
+  routeRules: {
+    '/**': { headers: { ...SECURITY_HEADERS } },
   },
 
   nitro: {
