@@ -31,6 +31,6 @@ export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('render:response', (response, { event }) => {
     const nonce = nonces.get(event.context)
     if (!nonce) return
-    response.headers = { ...response.headers, 'content-security-policy': contentSecurityPolicy(nonce) }
+    response.headers = { ...response.headers, 'content-security-policy-report-only': contentSecurityPolicy(nonce) }
   })
 })
