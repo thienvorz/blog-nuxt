@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { Rule } from 'ant-design-vue/es/form'
-import { Modal } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
+import { PictureOutlined } from '@ant-design/icons-vue'
 
-import type { Article, Status } from '~/types'
+import type { Article, ArticleImageResponse, Status } from '~/types'
 
 // Create (no `article`) or edit an article: POST /api/v1/articles or
 // PATCH /api/v1/articles/:id, always multipart/form-data
@@ -14,6 +15,11 @@ import type { Article, Status } from '~/types'
 //
 // Leaving with unsaved changes asks first (in-app navigation and closing the
 // tab).
+//
+// "Insert image" (in the editor's toolbar) uploads one image at a time to
+// POST /api/v1/article_images and writes ![alt](url) into the body at the
+// cursor, with a placeholder while it uploads (utils/article-images.ts).
+// Saving waits until the upload is done.
 const props = defineProps<{ article?: Article | null }>()
 const emit = defineEmits<{ saved: [article: Article] }>()
 
@@ -100,6 +106,50 @@ async function onSubmit() {
   }
 }
 
+// --- Insert image ----------------------------------------------------------
+interface EditorHandle {
+  insertAtCursor(text: string): Promise<void>
+  replaceText(search: string, replacement: string): Promise<boolean>
+}
+const editor = ref<EditorHandle | null>(null)
+const imageInput = ref<HTMLInputElement | null>(null)
+const uploadingImage = ref(false)
+
+function pickImage() {
+  imageInput.value?.click()
+}
+
+async function onImagePicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = '' // so picking the same file again fires `change` again
+  if (!file || !editor.value || uploadingImage.value) return
+
+  // The same checks Rails runs, before inserting anything.
+  const problems = await checkImageFile(file)
+  if (problems.length > 0) {
+    message.error(`The image could not be uploaded. ${fullMessages({ image: problems }).join(' ')}`)
+    return
+  }
+
+  uploadingImage.value = true
+  try {
+    await editor.value.insertAtCursor(UPLOADING_PLACEHOLDER)
+    const { url } = await $api<ArticleImageResponse>('/article_images', {
+      method: 'POST',
+      body: imageUploadFormData(file),
+    })
+    // If the user deleted the placeholder meanwhile, the image is not inserted.
+    await editor.value?.replaceText(UPLOADING_PLACEHOLDER, imageMarkdown(file.name, url))
+  } catch (error) {
+    await editor.value?.replaceText(UPLOADING_PLACEHOLDER, '')
+    message.error(uploadErrorMessage(error))
+    if (isEmailVerificationError(toApiError(error))) verification.refreshUser()
+  } finally {
+    uploadingImage.value = false
+  }
+}
+
 // To the first field error, or the alert above the form.
 async function scrollToError() {
   await nextTick()
@@ -162,7 +212,32 @@ const cancelTo = computed(() => (props.article ? articlePath(props.article) : '/
       </a-form-item>
 
       <a-form-item label="Body" name="body" v-bind="serverErrors.itemProps('body')">
-        <MarkdownEditor v-model="form.body" :disabled="submitting" placeholder="Write your article in Markdown…" />
+        <MarkdownEditor ref="editor" v-model="form.body" :disabled="submitting" placeholder="Write your article in Markdown…">
+          <template #toolbar>
+            <!-- mousedown.prevent: the textarea keeps its cursor for the insert. -->
+            <a-button
+              type="text"
+              size="small"
+              class="insert-image-button"
+              :loading="uploadingImage"
+              :disabled="submitting"
+              @mousedown.prevent
+              @click="pickImage"
+            >
+              <template #icon><PictureOutlined /></template>
+              {{ uploadingImage ? 'Uploading image…' : 'Insert image' }}
+            </a-button>
+          </template>
+        </MarkdownEditor>
+        <input
+          ref="imageInput"
+          type="file"
+          :accept="IMAGE_ACCEPT"
+          class="insert-image-input"
+          tabindex="-1"
+          aria-hidden="true"
+          @change="onImagePicked"
+        />
       </a-form-item>
 
       <a-form-item label="Status" name="status" :extra="statusHelp" v-bind="serverErrors.itemProps('status')">
@@ -185,7 +260,7 @@ const cancelTo = computed(() => (props.article ? articlePath(props.article) : '/
       </a-form-item>
 
       <div class="article-form-actions">
-        <a-button type="primary" html-type="submit" size="large" :loading="submitting">
+        <a-button type="primary" html-type="submit" size="large" :loading="submitting" :disabled="uploadingImage">
           {{ article ? 'Save changes' : 'Create article' }}
         </a-button>
         <LinkButton :to="cancelTo" size="large" :disabled="submitting">Cancel</LinkButton>
@@ -197,6 +272,10 @@ const cancelTo = computed(() => (props.article ? articlePath(props.article) : '/
 <style scoped>
 .article-form-alert {
   margin-bottom: 16px;
+}
+/* Opened by the Insert image button; never shown or focused itself. */
+.insert-image-input {
+  display: none;
 }
 .article-form-actions {
   display: flex;

@@ -12,7 +12,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { Component } from 'vue'
 
-import type { FormatAction } from '~/utils/markdown-editor'
+import type { Edit, FormatAction } from '~/utils/markdown-editor'
 
 // The article body editor (MIGRATION.md decision 7): a plain textarea, no
 // editor library. Tabs "Write" / "Preview", plus "Side by side" on wide
@@ -22,6 +22,10 @@ import type { FormatAction } from '~/utils/markdown-editor'
 //
 // Use it inside an <a-form-item>: the <a-textarea> picks up the item's id
 // and its blur validation.
+//
+// The `toolbar` slot adds buttons after the formatting ones (ArticleForm's
+// "Insert image"). They drive the text through the exposed insertAtCursor()
+// and replaceText().
 //
 // Rendered on the client only (the article form pages show a skeleton until
 // the user is known), so the generated Tabs ids cannot mismatch on hydration.
@@ -93,10 +97,7 @@ function textarea(): HTMLTextAreaElement | null {
   return writePane.value?.querySelector('textarea') ?? null
 }
 
-async function format(action: FormatAction) {
-  const el = textarea()
-  if (!el || el.disabled) return
-  const edit = formatEdit(el.value, el.selectionStart, el.selectionEnd, action)
+async function applyToTextarea(el: HTMLTextAreaElement, edit: Edit) {
   const expected = applyEdit(el.value, edit)
 
   el.focus()
@@ -104,12 +105,15 @@ async function format(action: FormatAction) {
   // insertText keeps the browser's undo history (Ctrl+Z undoes the
   // formatting). It is deprecated but supported by every current browser for
   // textareas; it fires an input event, which updates the model. Otherwise
-  // set the value directly (no undo step).
+  // set the value directly (no undo step). Only while the textarea really has
+  // the focus: insertText types into whatever element is focused.
   let inserted = false
-  try {
-    inserted = document.execCommand('insertText', false, edit.insert)
-  } catch {
-    inserted = false
+  if (document.activeElement === el) {
+    try {
+      inserted = document.execCommand('insertText', false, edit.insert)
+    } catch {
+      inserted = false
+    }
   }
   if (!inserted || el.value !== expected) {
     model.value = expected
@@ -117,6 +121,46 @@ async function format(action: FormatAction) {
   }
   el.setSelectionRange(edit.selectionStart, edit.selectionEnd)
 }
+
+async function format(action: FormatAction) {
+  const el = textarea()
+  if (!el || el.disabled) return
+  await applyToTextarea(el, formatEdit(el.value, el.selectionStart, el.selectionEnd, action))
+}
+
+// Inserts text at the cursor (replacing the selection), as one undo step.
+async function insertAtCursor(text: string) {
+  const el = textarea()
+  if (!el) {
+    model.value += text
+    return
+  }
+  await applyToTextarea(el, insertEdit(el.selectionStart, el.selectionEnd, text))
+}
+
+// Replaces the first `search` in the text, wherever the user's cursor is now,
+// and keeps that cursor where it was. False when `search` is gone.
+async function replaceText(search: string, replacement: string): Promise<boolean> {
+  const index = model.value.indexOf(search)
+  const next = replaceFirst(model.value, search, replacement)
+  if (next === null) return false
+
+  const el = textarea()
+  const focused = !!el && document.activeElement === el
+  const start = el?.selectionStart ?? 0
+  const end = el?.selectionEnd ?? 0
+  model.value = next
+  if (el && focused) {
+    await nextTick()
+    el.setSelectionRange(
+      shiftForReplace(start, index, search.length, replacement.length),
+      shiftForReplace(end, index, search.length, replacement.length),
+    )
+  }
+  return true
+}
+
+defineExpose({ insertAtCursor, replaceText })
 
 function onKeydown(event: KeyboardEvent) {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
@@ -131,7 +175,7 @@ const HELP: [string, string][] = [
   ['**bold**  _italic_', 'Bold and italic'],
   ['## Heading', 'Headings, # to ######'],
   ['[text](https://example.com)', 'Link (http, https, mailto)'],
-  ['![alt](https://…/image.png)', 'Image (http, https)'],
+  ['![alt](/rails/active_storage/…)', 'Image: use Insert image (uploads only)'],
   ['`code`', 'Inline code'],
   ['```ruby … ```', 'Code block with highlighting'],
   ['- item   1. item', 'Lists'],
@@ -184,6 +228,7 @@ const HELP: [string, string][] = [
           <template #icon><component :is="tool.icon" /></template>
         </a-button>
       </a-tooltip>
+      <slot name="toolbar" />
     </div>
 
     <div class="md-panes">

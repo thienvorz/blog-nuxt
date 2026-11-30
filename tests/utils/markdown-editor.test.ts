@@ -1,6 +1,35 @@
 import { describe, expect, it } from 'vitest'
 
-import { applyEdit, formatEdit, type FormatAction } from '../../app/utils/markdown-editor'
+import { applyEdit, formatEdit, insertEdit, shiftForReplace, type FormatAction } from '../../app/utils/markdown-editor'
+
+describe('insertEdit', () => {
+  it('inserts at the cursor and puts the cursor after the text', () => {
+    const edit = insertEdit(3, 3, '![Uploading…]()')
+    expect(applyEdit('abcdef', edit)).toBe('abc![Uploading…]()def')
+    expect([edit.selectionStart, edit.selectionEnd]).toEqual([18, 18])
+  })
+
+  it('replaces a selection, also a backwards one', () => {
+    expect(applyEdit('abcdef', insertEdit(4, 1, 'X'))).toBe('aXef')
+  })
+})
+
+describe('shiftForReplace', () => {
+  // "ab[PLACEHOLDER]cd": the placeholder is at 2, 11 characters, replaced by 30.
+  it('keeps positions before the replaced text', () => {
+    expect(shiftForReplace(0, 2, 11, 30)).toBe(0)
+    expect(shiftForReplace(2, 2, 11, 30)).toBe(2)
+  })
+
+  it('shifts positions after it by the difference in length', () => {
+    expect(shiftForReplace(13, 2, 11, 30)).toBe(32)
+    expect(shiftForReplace(15, 2, 11, 0)).toBe(4)
+  })
+
+  it('moves positions inside it to its start', () => {
+    expect(shiftForReplace(5, 2, 11, 30)).toBe(2)
+  })
+})
 
 // Applies an action to a text where "[" and "]" mark the selection (or a
 // single "|" the cursor), and returns the result marked the same way.
