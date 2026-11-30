@@ -24,6 +24,23 @@ export function applyEdit(text: string, edit: Edit): string {
   return text.slice(0, edit.from) + edit.insert + text.slice(edit.to)
 }
 
+// Replaces the selection with `insert` and puts the cursor right after it.
+export function insertEdit(selectionStart: number, selectionEnd: number, insert: string): Edit {
+  const from = Math.min(selectionStart, selectionEnd)
+  const to = Math.max(selectionStart, selectionEnd)
+  const cursor = from + insert.length
+  return { from, to, insert, selectionStart: cursor, selectionEnd: cursor }
+}
+
+// Where a cursor position ends up after text[index, index + oldLength) is
+// replaced by newLength characters: before it, unchanged; after it, shifted;
+// inside it (the replaced text is gone), at its start.
+export function shiftForReplace(position: number, index: number, oldLength: number, newLength: number): number {
+  if (position <= index) return position
+  if (position >= index + oldLength) return position + newLength - oldLength
+  return index
+}
+
 // Wraps text[start, end) in before/after. With no selection, inserts
 // before + placeholder + after and selects the placeholder.
 function wrap(text: string, start: number, end: number, before: string, after: string, placeholder: string): Edit {

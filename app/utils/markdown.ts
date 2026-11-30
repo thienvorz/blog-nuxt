@@ -6,11 +6,14 @@
 // in the browser, so SSR and hydration produce the same HTML:
 // 1. markdown-it with html: false: raw HTML in the source is escaped, not
 //    rendered. Links must be http, https or mailto (validateLink), otherwise
-//    they stay plain text.
+//    they stay plain text. Images must be this site's own uploads
+//    (isOwnImagePath: the Active Storage proxy paths the API returns), so
+//    nothing is ever loaded from another host; any other image is shown as
+//    its alt text.
 // 2. sanitize-html on markdown-it's output, as a second line of defense with a
 //    strict allowlist: only the tags and attributes markdown-it and
-//    highlight.js produce, http/https/mailto links (http/https images), and
-//    every link opens in a new tab with rel="noopener noreferrer nofollow".
+//    highlight.js produce, http/https/mailto links, own-upload images only,
+//    and every link opens in a new tab with rel="noopener noreferrer nofollow".
 //    sanitize-html is pure JavaScript (htmlparser2), unlike DOMPurify, which
 //    needs a DOM (jsdom on the server, which does not run in Workers).
 //
@@ -40,7 +43,6 @@ hljs.registerLanguage('typescript', typescript)
 hljs.registerLanguage('xml', xml) // also html, xhtml, svg
 
 const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
-const IMAGE_PROTOCOLS = new Set(['http:', 'https:'])
 
 // True for an absolute URL with one of the allowed protocols. Relative and
 // protocol-relative URLs (//host) are rejected. The URL parser is the same
@@ -50,6 +52,27 @@ function hasAllowedProtocol(url: string | undefined, allowed: Set<string>): bool
   if (!url) return false
   try {
     return allowed.has(new URL(url).protocol)
+  } catch {
+    return false
+  }
+}
+
+// An image variant uploaded to this site, as the API returns it (POST
+// /api/v1/article_images, cover images, avatars):
+//   /rails/active_storage/representations/proxy/<signed blob id>/<variation key>/<filename>
+// Always a same-origin path, which the Worker proxies to Rails.
+const OWN_IMAGE_PATH = /^\/rails\/active_storage\/representations\/proxy\/[^/]+\/[^/]+\/[^/]+$/
+const PATH_BASE = 'https://same-origin.invalid'
+
+// True only for exactly that shape, already in its normalized form: the URL
+// parser (the browser's rules) must give back the same path, with no other
+// host, query or fragment. That rules out "//host", "\", "..", "%2e%2e" and
+// anything the parser would rewrite, so the browser loads what was checked.
+export function isOwnImagePath(src: string | null | undefined): boolean {
+  if (!src || !OWN_IMAGE_PATH.test(src)) return false
+  try {
+    const url = new URL(src, PATH_BASE)
+    return url.origin === PATH_BASE && url.pathname === src && !url.search && !url.hash
   } catch {
     return false
   }
@@ -69,9 +92,22 @@ const md = new MarkdownIt({
   },
 })
 
-// Links (inline, reference, autolinks, linkify) and images: http, https,
-// mailto only. A rejected URL leaves the Markdown as plain text.
-md.validateLink = (url) => hasAllowedProtocol(url, LINK_PROTOCOLS)
+// Links (inline, reference, autolinks, linkify) and images share this check:
+// http, https, mailto, or an own image path. A rejected URL leaves the
+// Markdown as plain text. An own path in a link is turned into plain text by
+// the sanitizer (links must be absolute); in an image it is the only URL
+// the image rule below keeps.
+md.validateLink = (url) => hasAllowedProtocol(url, LINK_PROTOCOLS) || isOwnImagePath(url)
+
+// Images: only own uploads become <img>. Any other image, an external
+// http(s) one included, is shown as its alt text, escaped.
+const renderImage = md.renderer.rules.image!
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]!
+  const src = token.attrGet('src')
+  if (typeof src === 'string' && isOwnImagePath(src)) return renderImage(tokens, idx, options, env, self)
+  return md.utils.escapeHtml(self.renderInlineAsText(token.children ?? [], options, env))
+}
 
 // Table column alignment: markdown-it writes style="text-align:right". Turn
 // it into a class, so the sanitizer can reject `style` everywhere.
@@ -109,7 +145,8 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     td: ALIGN_CLASSES,
   },
   allowedSchemes: ['http', 'https', 'mailto'],
-  allowedSchemesByTag: { img: ['http', 'https'] },
+  // No scheme at all for images: only relative paths (checked again below).
+  allowedSchemesByTag: { img: [] },
   allowedSchemesAppliedToAttributes: ['href', 'src'],
   allowProtocolRelative: false,
   // Anything unexpected is shown as text rather than silently dropped.
@@ -133,8 +170,8 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     },
     img: (_tagName, attribs) => ({ tagName: 'img', attribs: { ...attribs, loading: 'lazy' } }),
   },
-  // Images must be http(s); anything else (mailto:, data:, relative) is dropped.
-  exclusiveFilter: (frame) => frame.tag === 'img' && !hasAllowedProtocol(frame.attribs.src, IMAGE_PROTOCOLS),
+  // Images must be own uploads; anything else (http(s), data:, other paths) is dropped.
+  exclusiveFilter: (frame) => frame.tag === 'img' && !isOwnImagePath(frame.attribs.src),
 }
 
 // Markdown source -> sanitized HTML. The only source of v-html in the app

@@ -32,6 +32,7 @@ create), 404 = not found (also someone else's private article), 422 = validation
 | GET | `/articles/:id` | optional | → Article (raw Markdown `body`). `:id` = `5` or `5-<slug>` (see **Slugs**) |
 | POST / PATCH | `/articles(/:id)` | Bearer | multipart `article[title,body,status,cover_image,remove_cover_image]` → 201/200 Article; 403 not author; POST: 403 `email_verification` when the email isn't verified (after 401/404) |
 | DELETE | `/articles/:id` | Bearer | → 204; 403 not author |
+| POST | `/article_images` | Bearer | multipart `image` (JPEG/PNG/WebP, ≤5 MB) → 201 `{url}`: relative `/rails/active_storage/representations/proxy/…/image.<ext>` (≤1600×1600, never expires) for `![alt](url)` in a body; 422 `image`, 400 missing, 403 `email_verification`, 429 (60/h per user). Saving an article attaches the uploads its body uses (max 20 images, else 422 `body`); unused uploads stay on the server (Rails README "Images in article bodies", "Known limitations") |
 | GET | `/articles/:id/comments` | optional | → `{comments: CommentThread[]}`: top-level comments, each with `replies` (one level), both oldest first. The article's author also sees non-public ones. A placeholder is listed only while it has replies you can see |
 | POST | `/articles/:id/comments` | Bearer | `{comment:{body,status,commenter?,parent_id?}}` → 201 Comment. With `parent_id` a reply; a reply to a reply joins the top-level thread (`parent_id` = the top-level id, `reply_to` = the answered user). 404 `comment` = parent gone/hidden, 422 `parent: has been deleted` = parent is a placeholder; 403 `email_verification` when the email isn't verified (after 401/404) |
 | PATCH | `/articles/:id/comments/:cid` | Bearer | `{comment:{body}}` → 200 Comment (no `replies`); the comment's author only (403 otherwise, the article's author too); sets `edited_at` only when the text changes; 422 `base` for a placeholder |
@@ -149,7 +150,14 @@ image fails the whole request (422 under the field name) and saves nothing. Don'
 5. **Markdown:** `renderMarkdown()` is the only HTML source and `<MarkdownContent>` the only `v-html`.
    - markdown-it with `html: false`, `linkify: true`, `breaks: true`, then sanitize-html
      (pure JS, runs in Workers). DOMPurify was ruled out: jsdom doesn't run in Workers.
-   - Links: http/https/mailto only, new tab with `rel="noopener noreferrer nofollow"`. Images: http/https only.
+   - Links: http/https/mailto only, new tab with `rel="noopener noreferrer nofollow"`.
+   - Images: **only this site's own uploads** (`isOwnImagePath`: exactly
+     `/rails/active_storage/representations/proxy/<a>/<b>/<file>`, already normalized, no query or fragment).
+     Any other image, external http(s) ones included, is shown as its alt text. (Until inline images were added,
+     http/https images from any host were shown; the CSP still allows `img-src https:`.)
+   - "Insert image" in ArticleForm (editor toolbar slot): one upload at a time, `![Uploading…]()` at the cursor →
+     `POST /article_images` → `![file name](url)`; on failure the placeholder is removed and a message shown
+     (`utils/article-images.ts`). No paste or drag and drop.
    - highlight.js languages: ruby, javascript, typescript, bash, json, sql, xml/html, css.
    - All raw HTML is escaped (no inline subset).
 6. **Pinia** via `@pinia/nuxt`; route guards become route middleware; TypeScript kept simple.

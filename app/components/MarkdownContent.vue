@@ -7,7 +7,8 @@ import 'highlight.js/styles/github.css'
 // here because the HTML comes exclusively from renderMarkdown()
 // (app/utils/markdown.ts): markdown-it escapes all raw HTML, and the result
 // is sanitized with a strict allowlist (no scripts, styles or event handlers;
-// only http/https/mailto links and http/https images). The XSS tests are in
+// only http/https/mailto links, and images only from this site's own
+// /rails/active_storage/representations/proxy/ paths). The XSS tests are in
 // tests/markdown/render-markdown.test.ts. renderMarkdown runs identically on
 // the server and in the browser, so the hydrated HTML matches the SSR HTML.
 //

@@ -62,6 +62,13 @@ export interface ArticleParams {
   remove_cover_image?: boolean
 }
 
+// POST /article_images (Bearer, verified email, multipart field `image`):
+// a relative /rails/active_storage/representations/proxy/... URL for the body
+// Markdown, ![alt](url). It never expires (utils/article-images.ts).
+export interface ArticleImageResponse {
+  url: string
+}
+
 // GET /articles (and GET /articles?q=... for a search: then meta.query echoes
 // the query that was searched, after Rails trimmed it).
 export interface ArticlesResponse {

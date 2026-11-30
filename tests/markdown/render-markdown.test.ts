@@ -1,7 +1,11 @@
 import { parseFragment } from 'parse5'
 import { describe, expect, it } from 'vitest'
 
-import { markdownExcerpt, renderMarkdown } from '../../app/utils/markdown'
+import { isOwnImagePath, markdownExcerpt, renderMarkdown } from '../../app/utils/markdown'
+
+// An image URL as POST /api/v1/article_images returns it (a real one from Rails).
+const OWN_IMAGE =
+  '/rails/active_storage/representations/proxy/eyJfcmFpbHMiOnsiZGF0YSI6NywicHVyIjoiYmxvYl9pZCJ9fQ==--7942e30c61b2a474e26c87d34c5b8669dedfae29/eyJfcmFpbHMiOnsiZGF0YSI6eyJmb3JtYXQiOiJqcGciLCJyZXNpemVfdG9fbGltaXQiOlsxNjAwLDE2MDBdfSwicHVyIjoidmFyaWF0aW9uIn19--ffbabb963f85ba0fb5681abddd1d321e82c91454/image.jpg'
 
 // ---------------------------------------------------------------------------
 // The output is checked with parse5, a spec-compliant HTML parser (the same
@@ -67,7 +71,8 @@ function protocolOf(url: string): string | null {
 
 // Renders and asserts that the result is safe, whatever the input:
 // allowlisted tags and attributes only, no event handlers or styles, links
-// http(s)/mailto opening in a new tab with rel, images http(s) only.
+// http(s)/mailto opening in a new tab with rel, images only from this site's
+// own Active Storage paths.
 function render(source: string): { html: string; els: Element[] } {
   const html = renderMarkdown(source)
   const els = elements(html)
@@ -82,7 +87,8 @@ function render(source: string): { html: string; els: Element[] } {
       expect(el.attrs.rel).toBe('noopener noreferrer nofollow')
     }
     if (el.tag === 'img') {
-      expect(['http:', 'https:']).toContain(protocolOf(el.attrs.src ?? ''))
+      expect(el.attrs.src ?? '').toMatch(/^\/rails\/active_storage\/representations\/proxy\/[^/]+\/[^/]+\/[^/]+$/)
+      expect(protocolOf(el.attrs.src ?? '')).toBeNull() // a path, never an absolute URL
     }
   }
   // Belt and braces, on the raw markup too: only inside real tags, because
@@ -190,14 +196,33 @@ describe('renderMarkdown: normal Markdown', () => {
     expect(tags(els, 'a')[0]?.attrs.href).toBe('https://example.com/docs')
   })
 
-  it('renders http(s) images, lazily loaded', () => {
-    const { els } = render('![A cat](https://example.com/cat.png "Cute")')
+  it('renders images uploaded to this site, lazily loaded', () => {
+    const { els } = render(`![A cat](${OWN_IMAGE} "Cute")`)
     expect(tags(els, 'img')[0]?.attrs).toEqual({
-      src: 'https://example.com/cat.png',
+      src: OWN_IMAGE,
       alt: 'A cat',
       title: 'Cute',
       loading: 'lazy',
     })
+  })
+
+  it('renders own images in reference style and inside links', () => {
+    const { els } = render(`![ref][pic] and [![linked](${OWN_IMAGE})](https://example.com)\n\n[pic]: ${OWN_IMAGE}`)
+    expect(tags(els, 'img').map((img) => img.attrs.alt)).toEqual(['ref', 'linked'])
+    expect(tags(els, 'a').map((a) => a.attrs.href)).toEqual(['https://example.com'])
+  })
+
+  it('shows an external image as its alt text, without loading it', () => {
+    const { html, els } = render('Look: ![A **cat** <b>](https://example.com/cat.png "Cute")')
+    expect(tags(els, 'img')).toHaveLength(0)
+    expect(tags(els, 'p')[0]?.text).toBe('Look: A cat <b>')
+    expect(html).not.toContain('example.com')
+  })
+
+  it('shows the upload placeholder as text', () => {
+    const { els } = render('![Uploading…]()')
+    expect(tags(els, 'img')).toHaveLength(0)
+    expect(tags(els, 'p')[0]?.text).toBe('Uploading…')
   })
 
   it('renders tables, with alignment as classes instead of style', () => {
@@ -299,16 +324,63 @@ describe('renderMarkdown: dangerous URLs never become links or images', () => {
   })
 
   it.each([
+    // External images: never loaded, whatever the host.
+    'https://example.com/cat.png',
+    'http://example.com/cat.png',
+    'HTTPS://EXAMPLE.COM/cat.png',
+    // Our path on another host, or written as an absolute URL.
+    `https://evil.example${OWN_IMAGE}`,
+    `//evil.example${OWN_IMAGE}`,
+    `http://localhost:5173${OWN_IMAGE}`,
     'javascript:alert(1)',
+    `javascript:${OWN_IMAGE}`,
+    'JaVaScRiPt:alert(1)',
+    'java\tscript:alert(1)',
+    '&#106;avascript:alert(1)',
     'data:image/png;base64,iVBORw0KGgo=',
     'data:image/svg+xml,<svg onload=alert(1)>',
+    `data:image/png;base64,${OWN_IMAGE}`,
+    'blob:https://example.com/1234',
     'mailto:a@example.com',
+    'file:///etc/passwd',
     '/uploads/cat.png',
     '//evil.example/cat.png',
-    '&#106;avascript:alert(1)',
+    '',
   ])('does not show an image from %s', (url) => {
+    const { html, els } = render(`![cat](${url})`)
+    expect(tags(els, 'img')).toHaveLength(0)
+    expect(html).not.toMatch(/<img/i)
+  })
+
+  it.each([
+    // Other Active Storage routes (originals, redirects) and lookalikes.
+    '/rails/active_storage/blobs/redirect/abc/cat.png',
+    '/rails/active_storage/blobs/proxy/abc/cat.png',
+    '/rails/active_storage/representations/redirect/a/b/cat.png',
+    '/rails/active_storage/representations/proxy/a/cat.png',
+    '/rails/active_storage/representations/proxy/a/b/c/cat.png',
+    '/rails/active_storage/representations/proxy//b/cat.png',
+    '/RAILS/active_storage/representations/proxy/a/b/cat.png',
+    '/api/v1/me',
+    // Leaving the prefix with dot segments, encoded or not.
+    '/rails/active_storage/representations/proxy/../../../../api/v1/me',
+    '/rails/active_storage/representations/proxy/%2e%2e/%2e%2e/%2E%2E',
+    '/rails/active_storage/representations/proxy/a/b/..',
+    '/rails/active_storage/representations/proxy/a/./cat.png',
+    // Backslashes, queries and fragments are rewritten or ignored by browsers.
+    '/rails/active_storage/representations/proxy/a/b\\..\\..\\x.png',
+    '/rails/active_storage/representations/proxy/a/b/cat.png?x=1',
+    '/rails/active_storage/representations/proxy/a/b/cat.png#x',
+  ])('does not show an image from the lookalike path %s', (url) => {
+    expect(isOwnImagePath(url)).toBe(false)
     const { els } = render(`![cat](${url})`)
     expect(tags(els, 'img')).toHaveLength(0)
+  })
+
+  it('does not turn an own image path into a link (links must be absolute)', () => {
+    const { els } = render(`[download](${OWN_IMAGE})`)
+    expect(tags(els, 'a')).toHaveLength(0)
+    expect(els.map((el) => el.text)).toContain('download')
   })
 
   it('does not link dangerous autolinks', () => {
@@ -321,6 +393,56 @@ describe('renderMarkdown: dangerous URLs never become links or images', () => {
     const { els } = render('[x][1] and ![y][2]\n\n[1]: javascript:alert(1)\n[2]: javascript:alert(2)')
     expect(tags(els, 'a')).toHaveLength(0)
     expect(tags(els, 'img')).toHaveLength(0)
+  })
+})
+
+describe('renderMarkdown: images and raw <img> HTML', () => {
+  it.each([
+    `<img src="${OWN_IMAGE}" onerror="alert(1)">`,
+    `<img src="${OWN_IMAGE}">`,
+    `<img src=x onerror=alert(1)>`,
+    `<IMG SRC="javascript:alert(1)">`,
+    `<img src="data:image/svg+xml,<svg onload=alert(1)>">`,
+    `<img src="https://evil.example/x.png">`,
+    `<picture><source srcset="https://evil.example/x.png"><img src="${OWN_IMAGE}"></picture>`,
+  ])('raw HTML %s stays text, even with an own path', (source) => {
+    const { html, els } = render(source)
+    expect(tags(els, 'img')).toHaveLength(0)
+    expect(els.map((el) => el.tag).filter((tag) => tag !== 'a')).toEqual(['p'])
+    expect(html).toContain('&lt;')
+  })
+
+  it('does not let an own image carry an onerror or other attribute', () => {
+    for (const source of [
+      `![x](${OWN_IMAGE} "t\\" onerror=\\"alert(1)")`,
+      `![x](${OWN_IMAGE}" onerror="alert(1))`,
+      `![x](<${OWN_IMAGE}" onerror="alert(1)>)`,
+      `![x](${OWN_IMAGE}%22%20onerror=%22alert(1))`,
+    ]) {
+      const { els } = render(source)
+      for (const img of tags(els, 'img')) {
+        expect(Object.keys(img.attrs).every((name) => ['src', 'alt', 'title', 'loading'].includes(name))).toBe(true)
+        expect(isOwnImagePath(img.attrs.src)).toBe(true)
+      }
+    }
+  })
+
+  it('keeps own images that the sanitizer sees again (re-rendered output)', () => {
+    const once = renderMarkdown(`![x](${OWN_IMAGE})`)
+    expect(tags(elements(once), 'img')).toHaveLength(1)
+  })
+})
+
+describe('isOwnImagePath', () => {
+  it('accepts the proxy paths the API returns', () => {
+    expect(isOwnImagePath(OWN_IMAGE)).toBe(true)
+    expect(isOwnImagePath('/rails/active_storage/representations/proxy/a%2Fb==/c+d/my%20photo.png')).toBe(true)
+  })
+
+  it('rejects empty values', () => {
+    expect(isOwnImagePath('')).toBe(false)
+    expect(isOwnImagePath(null)).toBe(false)
+    expect(isOwnImagePath(undefined)).toBe(false)
   })
 })
 
@@ -338,7 +460,7 @@ describe('renderMarkdown: no attribute breakouts', () => {
   })
 
   it('keeps a quote in image alt text inside the alt', () => {
-    const { els } = render('![a" onerror="alert(1)](https://example.com/x.png)')
+    const { els } = render(`![a" onerror="alert(1)](${OWN_IMAGE})`)
     const img = tags(els, 'img')[0]
     expect(img?.attrs.alt).toBe('a" onerror="alert(1)')
     expect(Object.keys(img?.attrs ?? {}).sort()).toEqual(['alt', 'loading', 'src'])
